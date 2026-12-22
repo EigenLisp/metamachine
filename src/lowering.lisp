@@ -340,9 +340,14 @@ new temporary that holds it. The caller frees the temporary."
                                          (list 'add 'w64 stack (list 'constant 'w64 8))))
              register))
           ((equal head "PEEK")
-           (lower-value emitter (list 'load 'w64
-                                      (list 'add 'w64 (second expression)
-                                            (list 'constant 'w64 (* 8 (third expression)))))))
+           ;; The depth is a literal, or an expression counting words.
+           (let ((depth (third expression)))
+             (lower-value emitter
+                          (list 'load 'w64
+                                (list 'add 'w64 (second expression)
+                                      (if (integerp depth)
+                                          (list 'constant 'w64 (* 8 depth))
+                                          (list 'shl 'w64 depth (list 'constant 'w64 3))))))))
           (t (lower-by-template emitter expression)))))
 
 (defun lower-by-template (emitter expression)
