@@ -394,14 +394,22 @@ return the operand of its result, or NIL when the template has no result."
 
 (defun lower-call (emitter expression)
   "Emit a call of the routine named by (call routine argument ...) and return a
-new temporary holding its result."
-  (let ((temporaries (mapcar (lambda (argument) (lower-value emitter argument))
-                             (cddr expression))))
+new temporary holding its result. Temporaries in use other than the arguments
+are saved around the call, since the routine may change any scratch register."
+  (let* ((temporaries (mapcar (lambda (argument) (lower-value emitter argument))
+                              (cddr expression)))
+         (saved (remove-if (lambda (register)
+                             (member register temporaries :test #'equal))
+                           (reverse (emitter-live emitter)))))
+    (dolist (register saved)
+      (emit-named emitter :save "?VALUE" register))
     (dolist (temporary (reverse temporaries))
       (emit-named emitter :push-argument "?VALUE" temporary))
     (emit-named emitter :call "?ROUTINE" (mangle "routine_" (second expression)))
     (when temporaries
       (emit-named emitter :drop-arguments "?N" (length temporaries)))
+    (dolist (register (reverse saved))
+      (emit-named emitter :restore "?VALUE" register))
     (mapc (lambda (temporary) (free-temporary emitter temporary)) temporaries)
     (move-to-temporary emitter (register-operand (convention (emitter-target emitter) :result)))))
 
