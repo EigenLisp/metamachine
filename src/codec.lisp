@@ -82,24 +82,46 @@ the instruction in octets."
                           (instruction-syntax instruction)))
             (instruction-length instruction))))
 
+(defun %data-octets (element)
+  "Return the octets of the data ELEMENT (:octets . contents), where contents
+are strings, whose characters are taken as octets, and integers."
+  (let ((octets '()))
+    (dolist (part (rest element))
+      (if (stringp part)
+          (loop for character across part
+                do (push (char-code character) octets))
+          (push part octets)))
+    (coerce (nreverse octets) '(vector (unsigned-byte 8)))))
+
+(defun %data-element-p (element)
+  "True when ELEMENT of a program is data, (:octets . contents)."
+  (and (consp element) (eq (first element) :octets)))
+
 (defun assemble (machine program)
   "Assemble PROGRAM for MACHINE and return a vector of octets. PROGRAM is a list
-whose elements are labels, symbols, or instructions, lists (name operand ...).
-An operand that is a label stands for the offset from the end of its instruction
-to the label."
+whose elements are labels, symbols, data, (:octets . contents), or
+instructions, lists (name operand ...). An operand that is a label stands for
+the offset from the end of its instruction to the label."
   (let ((labels (make-hash-table :test #'equal))
         (position 0))
     (dolist (element program)
-      (if (symbolp element)
-          (setf (gethash (symbol-name element) labels) position)
-          (let ((instruction (or (find-instruction machine (first element))
-                                 (error "~A is not an instruction of the machine."
-                                        (first element)))))
-            (incf position (instruction-length instruction)))))
+      (cond ((symbolp element)
+             (setf (gethash (symbol-name element) labels) position))
+            ((%data-element-p element)
+             (incf position (length (%data-octets element))))
+            (t
+             (let ((instruction (or (find-instruction machine (first element))
+                                    (error "~A is not an instruction of the machine."
+                                           (first element)))))
+               (incf position (instruction-length instruction))))))
     (let ((output (make-array position :element-type '(unsigned-byte 8)))
           (position 0))
       (dolist (element program)
-        (unless (symbolp element)
+        (when (%data-element-p element)
+          (let ((octets (%data-octets element)))
+            (replace output octets :start1 position)
+            (incf position (length octets))))
+        (unless (or (symbolp element) (%data-element-p element))
           (let* ((instruction (find-instruction machine (first element)))
                  (end (+ position (instruction-length instruction)))
                  (operands (mapcar (lambda (operand)
