@@ -57,7 +57,10 @@
 
 (routine start ()
   :action
-  (seq (set stack (add w64 (address stack-area) (constant w64 65536)))
+  (seq ;; With arguments, exit at once with their count plus 10.
+       (if (lt-u w64 (constant w64 1) (load w64 (entry-stack)))
+           (system-call 60 (add w64 (load w64 (entry-stack)) (constant w64 10))))
+       (set stack (add w64 (address stack-area) (constant w64 65536)))
        (let ((length (constant w64 0)))
          (loop (let ((count (system-call 0 (constant w64 0)
                                          (add w64 (address program) length)

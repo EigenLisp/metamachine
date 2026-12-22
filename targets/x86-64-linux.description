@@ -56,6 +56,9 @@
          ("popq" "%rdi") ("popq" "%rsi")
          ("movq" "%rbp" "%rsp") ("popq" "%rbp") ("ret")))
 (template :entry-frame :emit (("movq" "%rsp" "%rbp") ("subq" ("$" ?frame) "%rsp")))
+;;; In the routine START, %RBP holds the stack pointer at entry: the argument
+;;; count, then the arguments.
+(template :entry-stack :emit (("movq" "%rbp" ?result)))
 (template :push-argument :emit (("pushq" ?value)))
 (template :call :emit (("call" ?routine)))
 (template :drop-arguments :emit (("addq" ("$" (* 8 ?n)) "%rsp")))

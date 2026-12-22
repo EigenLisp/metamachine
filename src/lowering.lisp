@@ -330,6 +330,12 @@ new temporary that holds it. The caller frees the temporary."
              (emit-named emitter :address "?LABEL" (mangle "data_" (second expression))
                          "?RESULT" register)
              register))
+          ((equal head "ENTRY-STACK")
+           ;; Only in the routine START: the stack pointer at the entry of the
+           ;; kernel, where the operating system leaves its arguments.
+           (let ((register (allocate-temporary emitter)))
+             (emit-named emitter :entry-stack "?RESULT" register)
+             register))
           ((equal head "CALL") (lower-call emitter expression))
           ((equal head "TRAP") (lower-call emitter (cons 'call (rest expression))))
           ((equal head "SYSTEM-CALL") (lower-system-call emitter expression))

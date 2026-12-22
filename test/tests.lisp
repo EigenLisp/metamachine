@@ -129,5 +129,8 @@ with status 7.")
       (declare (ignore error-output))
       (check "the kernel prints 42, 3, 2 and 1"
              (string= output (format nil "42~%3~%2~%1~%")))
-      (check "the kernel exits with status 7" (= status 7)))))
+      (check "the kernel exits with status 7" (= status 7)))
+    (check "the kernel reads its argument count from the entry stack"
+           (= 13 (nth-value 2 (uiop:run-program (list (namestring kernel) "a" "b")
+                                                :ignore-error-status t))))))
 (register-test 'test-kernel)
