@@ -339,6 +339,7 @@ new temporary that holds it. The caller frees the temporary."
           ((equal head "CALL") (lower-call emitter expression))
           ((equal head "TRAP") (lower-call emitter (cons 'call (rest expression))))
           ((equal head "SYSTEM-CALL") (lower-system-call emitter expression))
+          ((equal head "SYSTEM-CALL-BLOCK") (lower-system-call-block emitter expression))
           ((equal head "POP")
            (let* ((stack (second expression))
                   (register (lower-value emitter (list 'load 'w64 stack))))
@@ -442,6 +443,24 @@ around the call, which may change any scratch register."
     (dolist (register (reverse saved))
       (emit-named emitter :restore "?VALUE" register))
     (mapc (lambda (temporary) (free-temporary emitter temporary)) temporaries)
+    (move-to-temporary emitter (register-operand (convention target :result)))))
+
+(defun lower-system-call-block (emitter expression)
+  "Emit a call of the operating system for (system-call-block number block),
+whose number is a value and whose arguments are the words at the address
+BLOCK, as many as the target passes in registers. Return a new temporary
+holding its result. Temporaries in use are saved around the call."
+  (let* ((target (emitter-target emitter))
+         (number (lower-value emitter (second expression)))
+         (block (lower-value emitter (third expression)))
+         (saved (reverse (emitter-live emitter))))
+    (dolist (register saved)
+      (emit-named emitter :save "?VALUE" register))
+    (emit-named emitter :system-call-block "?NUMBER" number "?BLOCK" block)
+    (dolist (register (reverse saved))
+      (emit-named emitter :restore "?VALUE" register))
+    (free-temporary emitter number)
+    (free-temporary emitter block)
     (move-to-temporary emitter (register-operand (convention target :result)))))
 
 ;;; Effects
