@@ -1,0 +1,86 @@
+;;;; toy.description
+;;;; A small stack machine, used to test the Metamachine from description to
+;;;; running kernel.
+;;;;
+;;;; Copyright (c) 2026 The EigenLisp Contributors. MIT License.
+
+(description toy
+  :kind :machine
+  :word-size 64
+  :byte-order :little)
+
+(type index16 (card 16))
+(type offset16 (int 16))
+
+(affix binary-operation (add sub mul))
+
+(storage acc :kind :register :mode w64)
+(storage stack :kind :stack :mode w64)
+(storage pc :kind :program-counter :mode w64)
+
+(field opcode 8)
+
+(data program :reserve 65536)
+(data stack-area :reserve 65536)
+(data digits :reserve 32)
+
+(rule push-constant ((k index16))
+  :image ((opcode #x01) (k 16))
+  :action (push stack k))
+
+(rule dup ()
+  :image ((opcode #x02))
+  :action (push stack (peek stack 0)))
+
+(rule (?op) ()
+  :for ((?op binary-operation))
+  :image ((opcode (+ #x10 (position ?op binary-operation))))
+  :action (let ((b (pop stack))
+                (a (pop stack)))
+            (push stack (?op w64 a b))))
+
+(rule print ()
+  :image ((opcode #x20))
+  :action (call print-decimal (pop stack)))
+
+(rule jump-if-zero ((offset offset16))
+  :image ((opcode #x30) (offset 16))
+  :action (if (eq w64 (pop stack) (constant w64 0))
+              (jump offset)
+              (next)))
+
+(rule halt ()
+  :image ((opcode #xff))
+  :action (system-call 60 (pop stack)))
+
+(alternatives instruction (push-constant dup add sub mul print jump-if-zero halt))
+
+(routine start ()
+  :action
+  (seq (set stack (add w64 (address stack-area) (constant w64 65536)))
+       (let ((length (constant w64 0)))
+         (loop (let ((count (system-call 0 (constant w64 0)
+                                         (add w64 (address program) length)
+                                         (constant w64 4096))))
+                 (if (le-s w64 count (constant w64 0)) (exit))
+                 (set length (add w64 length count)))))
+       (set pc (address program))
+       (dispatch)))
+
+(routine print-decimal ((value w64))
+  :action
+  (let ((end (add w64 (address digits) (constant w64 32)))
+        (pointer (add w64 (address digits) (constant w64 31)))
+        (n value)
+        (negative (lt-s w64 value (constant w64 0))))
+    (store w8 pointer (constant w64 10))
+    (if negative (set n (neg w64 n)))
+    (loop (set pointer (sub w64 pointer (constant w64 1)))
+          (store w8 pointer (add w64 (rem-u w64 n (constant w64 10)) (constant w64 48)))
+          (set n (div-u w64 n (constant w64 10)))
+          (if (eq w64 n (constant w64 0)) (exit)))
+    (if negative
+        (seq (set pointer (sub w64 pointer (constant w64 1)))
+             (store w8 pointer (constant w64 45))))
+    (system-call 1 (constant w64 1) pointer (sub w64 end pointer))
+    (return (constant w64 0))))
