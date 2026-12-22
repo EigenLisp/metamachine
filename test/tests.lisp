@@ -26,6 +26,11 @@
     (check "the word size is read" (= (description-word-size description) 64)))
   (check-error "#. is not evaluated"
                (lambda () (parse-text "(description d :kind :machine :word-size 64) #.(error \"x\")")))
+  (check "a layer is read"
+         (eq (description-kind (parse-text "(description l :kind :layer :word-size 64) (data d :reserve 8)"))
+             :layer))
+  (check-error "an unknown kind is refused"
+               (lambda () (parse-text "(description d :kind :other :word-size 64)")))
   (check-error "a missing header is refused"
                (lambda () (parse-text "(type x (card 8))"))))
 (register-test 'test-reading)
