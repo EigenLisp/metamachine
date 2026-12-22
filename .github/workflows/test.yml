@@ -1,0 +1,43 @@
+# Runs the tests of the EigenLisp Metamachine on SBCL. The tests generate a
+# kernel for x86-64 Linux and run it, so they require the GNU assembler and
+# linker of the runner.
+#
+# The repository is cloned with git directly, since it uses SHA-256 object
+# names (see EigenLisp/.github, .github/workflows/dco-check.yml).
+#
+# Copyright (c) 2026 The EigenLisp Contributors. MIT License.
+
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  sbcl:
+    name: SBCL on x86-64 Linux
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone the repository
+        env:
+          SERVER: ${{ github.server_url }}
+          REPOSITORY: ${{ github.repository }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          git clone -q "$SERVER/$REPOSITORY.git" .
+          git checkout -q "$HEAD"
+      - name: Install SBCL
+        run: sudo apt-get update -q && sudo apt-get install -y -q sbcl
+      - name: Run the tests
+        run: |
+          sbcl --non-interactive \
+               --eval '(require "asdf")' \
+               --eval '(push (truename ".") asdf:*central-registry*)' \
+               --eval '(handler-case (asdf:test-system "eigl-metamachine")
+                         (error (condition)
+                           (format t "~&~A~%" condition)
+                           (uiop:quit 1)))'
