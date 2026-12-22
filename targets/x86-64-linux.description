@@ -143,3 +143,30 @@
 (template (zext w64 w32 ?a) :result ?a :emit (("movl" (:low32 ?a) (:low32 ?a))))
 (template (zext w64 w16 ?a) :result ?a :emit (("movzwq" (:low16 ?a) ?a)))
 (template (zext w64 w8 ?a) :result ?a :emit (("movzbq" (:low8 ?a) ?a)))
+
+;;; Floating point. Doubles are held as their bit patterns in general
+;;; registers; each template moves them through XMM0 and XMM1.
+
+(template (fadd w64 ?a ?b) :result ?a
+  :emit (("movq" ?a "%xmm0") ("movq" ?b "%xmm1") ("addsd" "%xmm1" "%xmm0") ("movq" "%xmm0" ?a)))
+(template (fsub w64 ?a ?b) :result ?a
+  :emit (("movq" ?a "%xmm0") ("movq" ?b "%xmm1") ("subsd" "%xmm1" "%xmm0") ("movq" "%xmm0" ?a)))
+(template (fmul w64 ?a ?b) :result ?a
+  :emit (("movq" ?a "%xmm0") ("movq" ?b "%xmm1") ("mulsd" "%xmm1" "%xmm0") ("movq" "%xmm0" ?a)))
+(template (fdiv w64 ?a ?b) :result ?a
+  :emit (("movq" ?a "%xmm0") ("movq" ?b "%xmm1") ("divsd" "%xmm1" "%xmm0") ("movq" "%xmm0" ?a)))
+(template (fsqrt w64 ?a) :result ?a
+  :emit (("movq" ?a "%xmm1") ("sqrtsd" "%xmm1" "%xmm0") ("movq" "%xmm0" ?a)))
+(template (flt w64 ?a ?b) :result ?a
+  :emit (("movq" ?a "%xmm0") ("movq" ?b "%xmm1") ("ucomisd" "%xmm0" "%xmm1")
+         ("seta" "%al") ("movzbq" "%al" ?a)))
+(template (fle w64 ?a ?b) :result ?a
+  :emit (("movq" ?a "%xmm0") ("movq" ?b "%xmm1") ("ucomisd" "%xmm0" "%xmm1")
+         ("setae" "%al") ("movzbq" "%al" ?a)))
+(template (feq w64 ?a ?b) :result ?a
+  :emit (("movq" ?a "%xmm0") ("movq" ?b "%xmm1") ("ucomisd" "%xmm1" "%xmm0")
+         ("sete" "%al") ("setnp" "%cl") ("andb" "%cl" "%al") ("movzbq" "%al" ?a)))
+(template (float w64 ?a) :result ?a
+  :emit (("cvtsi2sdq" ?a "%xmm0") ("movq" "%xmm0" ?a)))
+(template (truncate-float w64 ?a) :result ?a
+  :emit (("movq" ?a "%xmm0") ("cvttsd2siq" "%xmm0" ?a)))
