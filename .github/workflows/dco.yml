@@ -1,0 +1,18 @@
+# Verifies the Developer Certificate of Origin sign-off of every commit that a
+# pull request or a push adds, with the reusable workflow of EigenLisp/.github.
+#
+# Copyright (c) 2026 The EigenLisp Contributors. MIT License.
+
+name: DCO
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  dco:
+    uses: EigenLisp/.github/.github/workflows/dco-check.yml@main
