@@ -139,3 +139,36 @@ with status 7.")
            (= 13 (nth-value 2 (uiop:run-program (list (namestring kernel) "a" "b")
                                                 :ignore-error-status t))))))
 (register-test 'test-kernel)
+
+(defun x86-64-windows-target ()
+  "Return the expanded x86-64 Windows target."
+  (expand-target (read-description (resource "targets/x86-64-windows.description"))))
+
+(defun %program-available-p (name)
+  "True when the program NAME is on the path of the host."
+  (zerop (nth-value 2 (uiop:run-program (list "sh" "-c" (format nil "command -v ~A" name))
+                                        :ignore-error-status t))))
+
+(defun test-windows-kernel ()
+  "A kernel for x86-64 Windows calls functions of the host. It is built when the
+MinGW-w64 binutils are present, and run when Wine is: the command in the
+environment variable EIGL_WINE, or wine."
+  (if (not (%program-available-p "x86_64-w64-mingw32-as"))
+      (format t "~&;; The MinGW-w64 binutils are absent: the Windows kernel is not built.~%")
+      (let* ((machine (expand-machine (read-description (resource "test/host.description"))))
+             (directory (uiop:ensure-directory-pathname
+                         (merge-pathnames "eigl-metamachine-test/" (uiop:temporary-directory))))
+             (kernel (build-kernel machine (x86-64-windows-target) directory :name "host"))
+             (wine (or (uiop:getenv "EIGL_WINE") "wine")))
+        (check "the Windows kernel is named with .exe"
+               (string= "exe" (pathname-type kernel)))
+        (if (not (%program-available-p wine))
+            (format t "~&;; Wine is absent: the Windows kernel is not run.~%")
+            (multiple-value-bind (output error-output status)
+                (uiop:run-program (list wine (namestring kernel))
+                                  :output :string :error-output :string :ignore-error-status t)
+              (declare (ignore error-output))
+              (check "the Windows kernel writes hello" (string= output "hello"))
+              (check "the Windows kernel passes six arguments and keeps its temporaries"
+                     (= status 25)))))))
+(register-test 'test-windows-kernel)

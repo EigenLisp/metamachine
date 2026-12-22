@@ -1,0 +1,197 @@
+;;;; x86-64-windows.description
+;;;; The target description of x86-64 Windows, in GNU assembler syntax (AT&T),
+;;;; assembled and linked with the MinGW-w64 binutils into a PE executable for
+;;;; the console.
+;;;;
+;;;; Copyright (c) 2026 The EigenLisp Contributors. MIT License.
+
+(description x86-64-windows
+  :kind :target
+  :word-size 64
+  :byte-order :little
+  :assembler :gnu-as)
+
+;;; Registers. RAX, RCX and RDX are fixed scratch registers, used only within a
+;;; single template; RAX also receives the results of routines and of functions
+;;; of the host. RBP holds the frame and RSP is the machine stack. RBX and R12
+;;; to R15 hold the storage of the machine, and the remaining registers hold
+;;; temporaries. In the calling convention of Windows on x86-64, a function of
+;;; the host keeps RBX, RBP, RSI, RDI and R12 to R15, and may change RAX, RCX,
+;;; RDX and R8 to R11; temporaries in use are saved around each call.
+
+(register rax :low32 "%eax" :low16 "%ax" :low8 "%al")
+(register rbx :low32 "%ebx" :low16 "%bx" :low8 "%bl")
+(register rcx :low32 "%ecx" :low16 "%cx" :low8 "%cl")
+(register rdx :low32 "%edx" :low16 "%dx" :low8 "%dl")
+(register rsi :low32 "%esi" :low16 "%si" :low8 "%sil")
+(register rdi :low32 "%edi" :low16 "%di" :low8 "%dil")
+(register r8 :low32 "%r8d" :low16 "%r8w" :low8 "%r8b")
+(register r9 :low32 "%r9d" :low16 "%r9w" :low8 "%r9b")
+(register r10 :low32 "%r10d" :low16 "%r10w" :low8 "%r10b")
+(register r11 :low32 "%r11d" :low16 "%r11w" :low8 "%r11b")
+(register r12 :low32 "%r12d" :low16 "%r12w" :low8 "%r12b")
+(register r13 :low32 "%r13d" :low16 "%r13w" :low8 "%r13b")
+(register r14 :low32 "%r14d" :low16 "%r14w" :low8 "%r14b")
+(register r15 :low32 "%r15d" :low16 "%r15w" :low8 "%r15b")
+
+(convention :storage-registers (rbx r12 r13 r14 r15))
+(convention :scratch (rsi rdi r8 r9 r10 r11))
+(convention :result rax)
+(convention :entry "_start")
+(convention :assembler ("x86_64-w64-mingw32-as"))
+(convention :linker ("x86_64-w64-mingw32-ld" "--subsystem" "console" "-e" "_start"
+                     "--stack" "8388608"))
+(convention :libraries ("-L/usr/x86_64-w64-mingw32/lib" "-lkernel32" "-lshell32" "-lws2_32"))
+(convention :executable-suffix ".exe")
+
+;;; Control templates. In these, ?LABEL, ?ROUTINE, ?N and ?FRAME are literals;
+;;; other variables are operands: registers or memory.
+
+(template :label :emit ((:label ?label)))
+(template :jump :emit (("jmp" ?label)))
+(template :branch-zero :emit (("testq" ?value ?value) ("jz" ?label)))
+(template :move :emit (("movq" ?source "%rax") ("movq" "%rax" ?destination)))
+(template :load-constant :emit (("movabsq" ("$" ?n) ?result)))
+(template :address :emit (("leaq" (?label "(%rip)") ?result)))
+(template :local :emit (((- (* 8 (+ ?n 1))) "(%rbp)")))
+(template :argument :emit (((+ 16 (* 8 ?n)) "(%rbp)")))
+(template :prologue
+  :emit (("pushq" "%rbp") ("movq" "%rsp" "%rbp") ("subq" ("$" ?frame) "%rsp")
+         ("pushq" "%rsi") ("pushq" "%rdi") ("pushq" "%r8") ("pushq" "%r9")
+         ("pushq" "%r10") ("pushq" "%r11")))
+(template :epilogue
+  :emit (("popq" "%r11") ("popq" "%r10") ("popq" "%r9") ("popq" "%r8")
+         ("popq" "%rdi") ("popq" "%rsi")
+         ("movq" "%rbp" "%rsp") ("popq" "%rbp") ("ret")))
+(template :entry-frame :emit (("movq" "%rsp" "%rbp") ("subq" ("$" ?frame) "%rsp")))
+;;; Windows passes nothing on the stack at entry; the word has no use there.
+(template :entry-stack :emit (("movq" "%rbp" ?result)))
+(template :push-argument :emit (("pushq" ?value)))
+(template :call :emit (("call" ?routine)))
+(template :drop-arguments :emit (("addq" ("$" (* 8 ?n)) "%rsp")))
+(template :save :emit (("pushq" ?value)))
+(template :restore :emit (("popq" ?value)))
+(template :saved :emit (((* 8 ?n) "(%rsp)")))
+;;; A call of a function of the host, imported from a library of Windows. The
+;;; frame reserves the area of the arguments, which includes the 32 octets of
+;;; shadow space the convention requires, aligns the stack to 16 octets and
+;;; keeps the stack pointer before the call in its last word. The first four
+;;; arguments are passed in RCX, RDX, R8 and R9, and the others on the stack
+;;; above the shadow space.
+(template :host-frame
+  :emit (("movq" "%rsp" "%rax") ("subq" ("$" ?frame) "%rsp") ("andq" "$-16" "%rsp")
+         ("movq" "%rax" ((- ?frame 8) "(%rsp)"))))
+(template :host-argument
+  :emit (("movq" ?value "%rax") ("movq" "%rax" ((* 8 ?n) "(%rsp)"))))
+(template :host-call
+  :emit (("movq" "(%rsp)" "%rcx") ("movq" "8(%rsp)" "%rdx")
+         ("movq" "16(%rsp)" "%r8") ("movq" "24(%rsp)" "%r9")
+         ("call" ("*__imp_" ?function "(%rip)"))
+         ("movq" ((- ?frame 8) "(%rsp)") "%rsp")))
+
+;;; Interpreter templates. ?PC is the register of the storage of kind
+;;; :program-counter.
+
+(template :advance :emit (("addq" ("$" ?n) ?pc)))
+(template :advance-by :emit (("addq" ?value ?pc)))
+(template :dispatch
+  :emit (("movzbl" ("(" ?pc ")") "%eax")
+         ("leaq" ("dispatch_table" "(%rip)") "%rcx")
+         ("jmp" ("*" "(%rcx,%rax,8)"))))
+(template (operand 8 :unsigned ?offset) :emit (("movzbq" (?offset "(" ?pc ")") ?result)))
+(template (operand 8 :signed ?offset) :emit (("movsbq" (?offset "(" ?pc ")") ?result)))
+(template (operand 16 :unsigned ?offset) :emit (("movzwq" (?offset "(" ?pc ")") ?result)))
+(template (operand 16 :signed ?offset) :emit (("movswq" (?offset "(" ?pc ")") ?result)))
+(template (operand 32 :unsigned ?offset) :emit (("movl" (?offset "(" ?pc ")") (:low32 ?result))))
+(template (operand 32 :signed ?offset) :emit (("movslq" (?offset "(" ?pc ")") ?result)))
+(template (operand 64 :unsigned ?offset) :emit (("movq" (?offset "(" ?pc ")") ?result)))
+(template (operand 64 :signed ?offset) :emit (("movq" (?offset "(" ?pc ")") ?result)))
+
+;;; Expression templates. The result of an operation is left in the register
+;;; of its first operand. The patterns are tried in the order given.
+
+(template (add w64 ?a (constant w64 ?k)) :where ((?k :imm32)) :result ?a
+  :emit (("addq" ("$" ?k) ?a)))
+(template (sub w64 ?a (constant w64 ?k)) :where ((?k :imm32)) :result ?a
+  :emit (("subq" ("$" ?k) ?a)))
+(template (shl w64 ?a (constant w64 ?k)) :where ((?k :imm8)) :result ?a
+  :emit (("shlq" ("$" ?k) ?a)))
+(template (shr w64 ?a (constant w64 ?k)) :where ((?k :imm8)) :result ?a
+  :emit (("shrq" ("$" ?k) ?a)))
+(template (sar w64 ?a (constant w64 ?k)) :where ((?k :imm8)) :result ?a
+  :emit (("sarq" ("$" ?k) ?a)))
+(template (add w64 ?a ?b) :result ?a :emit (("addq" ?b ?a)))
+(template (sub w64 ?a ?b) :result ?a :emit (("subq" ?b ?a)))
+(template (mul w64 ?a ?b) :result ?a :emit (("imulq" ?b ?a)))
+(template (and w64 ?a ?b) :result ?a :emit (("andq" ?b ?a)))
+(template (or w64 ?a ?b) :result ?a :emit (("orq" ?b ?a)))
+(template (xor w64 ?a ?b) :result ?a :emit (("xorq" ?b ?a)))
+(template (not w64 ?a) :result ?a :emit (("notq" ?a)))
+(template (neg w64 ?a) :result ?a :emit (("negq" ?a)))
+(template (shl w64 ?a ?b) :result ?a :emit (("movq" ?b "%rcx") ("shlq" "%cl" ?a)))
+(template (shr w64 ?a ?b) :result ?a :emit (("movq" ?b "%rcx") ("shrq" "%cl" ?a)))
+(template (sar w64 ?a ?b) :result ?a :emit (("movq" ?b "%rcx") ("sarq" "%cl" ?a)))
+(template (div-s w64 ?a ?b) :result ?a
+  :emit (("movq" ?a "%rax") ("cqto") ("idivq" ?b) ("movq" "%rax" ?a)))
+(template (rem-s w64 ?a ?b) :result ?a
+  :emit (("movq" ?a "%rax") ("cqto") ("idivq" ?b) ("movq" "%rdx" ?a)))
+(template (div-u w64 ?a ?b) :result ?a
+  :emit (("movq" ?a "%rax") ("xorl" "%edx" "%edx") ("divq" ?b) ("movq" "%rax" ?a)))
+(template (rem-u w64 ?a ?b) :result ?a
+  :emit (("movq" ?a "%rax") ("xorl" "%edx" "%edx") ("divq" ?b) ("movq" "%rdx" ?a)))
+
+(template (eq w64 ?a ?b) :result ?a :emit (("cmpq" ?b ?a) ("sete" "%al") ("movzbq" "%al" ?a)))
+(template (ne w64 ?a ?b) :result ?a :emit (("cmpq" ?b ?a) ("setne" "%al") ("movzbq" "%al" ?a)))
+(template (lt-s w64 ?a ?b) :result ?a :emit (("cmpq" ?b ?a) ("setl" "%al") ("movzbq" "%al" ?a)))
+(template (le-s w64 ?a ?b) :result ?a :emit (("cmpq" ?b ?a) ("setle" "%al") ("movzbq" "%al" ?a)))
+(template (lt-u w64 ?a ?b) :result ?a :emit (("cmpq" ?b ?a) ("setb" "%al") ("movzbq" "%al" ?a)))
+(template (le-u w64 ?a ?b) :result ?a :emit (("cmpq" ?b ?a) ("setbe" "%al") ("movzbq" "%al" ?a)))
+
+(template (add-overflow-p w64 ?a ?b) :result ?a
+  :emit (("addq" ?b ?a) ("seto" "%al") ("movzbq" "%al" ?a)))
+(template (sub-overflow-p w64 ?a ?b) :result ?a
+  :emit (("subq" ?b ?a) ("seto" "%al") ("movzbq" "%al" ?a)))
+(template (mul-overflow-p w64 ?a ?b) :result ?a
+  :emit (("imulq" ?b ?a) ("seto" "%al") ("movzbq" "%al" ?a)))
+
+(template (load w64 ?a) :result ?a :emit (("movq" ("(" ?a ")") ?a)))
+(template (load w32 ?a) :result ?a :emit (("movl" ("(" ?a ")") (:low32 ?a))))
+(template (load w16 ?a) :result ?a :emit (("movzwq" ("(" ?a ")") ?a)))
+(template (load w8 ?a) :result ?a :emit (("movzbq" ("(" ?a ")") ?a)))
+(template (store w64 ?a ?v) :emit (("movq" ?v ("(" ?a ")"))))
+(template (store w32 ?a ?v) :emit (("movl" (:low32 ?v) ("(" ?a ")"))))
+(template (store w16 ?a ?v) :emit (("movw" (:low16 ?v) ("(" ?a ")"))))
+(template (store w8 ?a ?v) :emit (("movb" (:low8 ?v) ("(" ?a ")"))))
+(template (sext w64 w32 ?a) :result ?a :emit (("movslq" (:low32 ?a) ?a)))
+(template (sext w64 w16 ?a) :result ?a :emit (("movswq" (:low16 ?a) ?a)))
+(template (sext w64 w8 ?a) :result ?a :emit (("movsbq" (:low8 ?a) ?a)))
+(template (zext w64 w32 ?a) :result ?a :emit (("movl" (:low32 ?a) (:low32 ?a))))
+(template (zext w64 w16 ?a) :result ?a :emit (("movzwq" (:low16 ?a) ?a)))
+(template (zext w64 w8 ?a) :result ?a :emit (("movzbq" (:low8 ?a) ?a)))
+
+;;; Floating point. Doubles are held as their bit patterns in general
+;;; registers; each template moves them through XMM0 and XMM1.
+
+(template (fadd w64 ?a ?b) :result ?a
+  :emit (("movq" ?a "%xmm0") ("movq" ?b "%xmm1") ("addsd" "%xmm1" "%xmm0") ("movq" "%xmm0" ?a)))
+(template (fsub w64 ?a ?b) :result ?a
+  :emit (("movq" ?a "%xmm0") ("movq" ?b "%xmm1") ("subsd" "%xmm1" "%xmm0") ("movq" "%xmm0" ?a)))
+(template (fmul w64 ?a ?b) :result ?a
+  :emit (("movq" ?a "%xmm0") ("movq" ?b "%xmm1") ("mulsd" "%xmm1" "%xmm0") ("movq" "%xmm0" ?a)))
+(template (fdiv w64 ?a ?b) :result ?a
+  :emit (("movq" ?a "%xmm0") ("movq" ?b "%xmm1") ("divsd" "%xmm1" "%xmm0") ("movq" "%xmm0" ?a)))
+(template (fsqrt w64 ?a) :result ?a
+  :emit (("movq" ?a "%xmm1") ("sqrtsd" "%xmm1" "%xmm0") ("movq" "%xmm0" ?a)))
+(template (flt w64 ?a ?b) :result ?a
+  :emit (("movq" ?a "%xmm0") ("movq" ?b "%xmm1") ("ucomisd" "%xmm0" "%xmm1")
+         ("seta" "%al") ("movzbq" "%al" ?a)))
+(template (fle w64 ?a ?b) :result ?a
+  :emit (("movq" ?a "%xmm0") ("movq" ?b "%xmm1") ("ucomisd" "%xmm0" "%xmm1")
+         ("setae" "%al") ("movzbq" "%al" ?a)))
+(template (feq w64 ?a ?b) :result ?a
+  :emit (("movq" ?a "%xmm0") ("movq" ?b "%xmm1") ("ucomisd" "%xmm1" "%xmm0")
+         ("sete" "%al") ("setnp" "%cl") ("andb" "%cl" "%al") ("movzbq" "%al" ?a)))
+(template (float w64 ?a) :result ?a
+  :emit (("cvtsi2sdq" ?a "%xmm0") ("movq" "%xmm0" ?a)))
+(template (truncate-float w64 ?a) :result ?a
+  :emit (("movq" ?a "%xmm0") ("cvttsd2siq" "%xmm0" ?a)))

@@ -340,6 +340,7 @@ new temporary that holds it. The caller frees the temporary."
           ((equal head "TRAP") (lower-call emitter (cons 'call (rest expression))))
           ((equal head "SYSTEM-CALL") (lower-system-call emitter expression))
           ((equal head "SYSTEM-CALL-BLOCK") (lower-system-call-block emitter expression))
+          ((equal head "HOST-CALL") (lower-host-call emitter expression))
           ((equal head "POP")
            (let* ((stack (second expression))
                   (register (lower-value emitter (list 'load 'w64 stack))))
@@ -461,6 +462,33 @@ holding its result. Temporaries in use are saved around the call."
       (emit-named emitter :restore "?VALUE" register))
     (free-temporary emitter number)
     (free-temporary emitter block)
+    (move-to-temporary emitter (register-operand (convention target :result)))))
+
+(defun lower-host-call (emitter expression)
+  "Emit a call of the function of the host named by (host-call name argument
+...), through the calling convention of the host, and return a new temporary
+holding its result. The arguments are evaluated one at a time into an area of
+the machine stack, aligned as the convention requires, so that a call may take
+more arguments than there are scratch registers. Temporaries in use are saved
+around the call."
+  (let* ((target (emitter-target emitter))
+         (arguments (cddr expression))
+         (area (* 8 (max 4 (length arguments))))
+         ;; The area, then a word for the stack pointer before the call, in a
+         ;; multiple of 16 octets.
+         (frame (* 16 (ceiling (+ area 8) 16)))
+         (saved (reverse (emitter-live emitter))))
+    (dolist (register saved)
+      (emit-named emitter :save "?VALUE" register))
+    (emit-named emitter :host-frame "?FRAME" frame)
+    (loop for argument in arguments
+          for index from 0
+          do (let ((value (lower-value emitter argument)))
+               (emit-named emitter :host-argument "?VALUE" value "?N" index)
+               (free-temporary emitter value)))
+    (emit-named emitter :host-call "?FUNCTION" (second expression) "?FRAME" frame)
+    (dolist (register (reverse saved))
+      (emit-named emitter :restore "?VALUE" register))
     (move-to-temporary emitter (register-operand (convention target :result)))))
 
 ;;; Effects

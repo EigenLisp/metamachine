@@ -1,0 +1,40 @@
+;;;; host.description
+;;;; A machine that only calls functions of the host, used to test the
+;;;; Metamachine on Windows.
+;;;;
+;;;; Copyright (c) 2026 The EigenLisp Contributors. MIT License.
+
+(description host
+  :kind :machine
+  :word-size 64
+  :byte-order :little)
+
+(storage pc :kind :program-counter :mode w64)
+
+(field opcode 8)
+
+(data message :bytes "hello")
+(data written :reserve 8)
+(data wide :reserve 128)
+
+(rule halt ()
+  :image ((opcode #xff))
+  :action (host-call "ExitProcess" (constant w64 1)))
+
+(alternatives instruction (halt))
+
+(routine invalid-instruction ()
+  :action (host-call "ExitProcess" (constant w64 2)))
+
+;;; Writes "hello" to the standard output with WriteFile, whose fifth argument
+;;; is passed on the stack, then converts the same five characters to UTF-16 with MultiByteToWideChar, which takes six arguments, and
+;;; exits with the number of units it returns plus a value kept in a temporary
+;;; across both calls: 5 plus 20.
+(routine start ()
+  :action
+  (let ((kept (constant w64 20)))
+    (host-call "WriteFile" (host-call "GetStdHandle" (constant w64 -11))
+               (address message) (constant w64 5) (address written) (constant w64 0))
+    (let ((count (host-call "MultiByteToWideChar" (constant w64 65001) (constant w64 0)
+                            (address message) (constant w64 5) (address wide) (constant w64 64))))
+      (host-call "ExitProcess" (add w64 (zext w64 w32 count) kept)))))
