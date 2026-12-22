@@ -1,0 +1,520 @@
+;;;; lowering.lisp
+;;;; Translation of semantic expressions into the assembly language of a target,
+;;;; by the templates of the target's description.
+;;;;
+;;;; Copyright (c) 2026 The EigenLisp Contributors. MIT License.
+
+(in-package #:eigl-metamachine)
+
+;;; Targets
+
+(defclass target ()
+  ((description :initarg :description :reader target-description
+                :documentation "The description from which the target was expanded.")
+   (registers :initarg :registers :reader target-registers
+              :documentation "An alist from register names (strings, such as \"rsi\")
+to the property lists of their declarations.")
+   (conventions :initarg :conventions :reader target-conventions
+                :documentation "An alist from convention keywords to their values.")
+   (named-templates :initarg :named-templates :reader target-named-templates
+                    :documentation "An alist from keywords to the property lists of
+the templates named by them.")
+   (pattern-templates :initarg :pattern-templates :reader target-pattern-templates
+                      :documentation "A list of (pattern . properties) for each template
+of a semantic expression, in the order given."))
+  (:documentation "A target expanded from its description: its registers,
+conventions and templates."))
+
+(defun expand-target (description)
+  "Expand the target DESCRIPTION into a TARGET."
+  (unless (eq (description-kind description) :target)
+    (%fail nil "~A is not a target description." (description-name description)))
+  (let ((registers '()) (conventions '()) (named '()) (patterns '()))
+    (dolist (form (description-forms description))
+      (ecase (form-kind form)
+        (:register (push (cons (string-downcase (symbol-name (second form))) (cddr form))
+                         registers))
+        (:convention (push (cons (second form) (third form)) conventions))
+        (:template (if (keywordp (second form))
+                       (push (cons (second form) (cddr form)) named)
+                       (push (cons (second form) (cddr form)) patterns)))))
+    (make-instance 'target
+                   :description description
+                   :registers (nreverse registers)
+                   :conventions (nreverse conventions)
+                   :named-templates (nreverse named)
+                   :pattern-templates (nreverse patterns))))
+
+(defun convention (target key)
+  "Return the value of the convention KEY of TARGET."
+  (let ((entry (assoc key (target-conventions target))))
+    (unless entry
+      (error "The target has no convention ~S." key))
+    (cdr entry)))
+
+(defun register-operand (name)
+  "Return the assembler operand of the register named NAME, such as \"%rsi\"."
+  (format nil "%~(~A~)" name))
+
+(defun %sub-register (target operand key)
+  "Return the name of the part KEY (:LOW32, :LOW16 or :LOW8) of the register
+whose operand is OPERAND."
+  (let ((entry (assoc (string-left-trim "%" operand) (target-registers target)
+                      :test #'string=)))
+    (or (getf (cdr entry) key)
+        (error "~A has no part ~S." operand key))))
+
+;;; The state of a translation
+
+(defclass emitter ()
+  ((target :initarg :target :reader emitter-target
+           :documentation "The target of the translation.")
+   (machine :initarg :machine :reader emitter-machine
+            :documentation "The machine whose expressions are translated.")
+   (storage :initarg :storage :reader emitter-storage
+            :documentation "An alist from storage names (strings) to register operands.")
+   (lines :initform '() :accessor emitter-lines
+          :documentation "The lines emitted so far, most recent first.")
+   (free :initarg :free :accessor emitter-free
+         :documentation "The scratch registers not in use.")
+   (live :initform '() :accessor emitter-live
+         :documentation "The scratch registers in use, most recently allocated first.")
+   (locals :initform '() :accessor emitter-locals
+           :documentation "An alist from local names to their slots.")
+   (slot-count :initform 0 :accessor emitter-slot-count
+               :documentation "The number of slots of the frame used so far.")
+   (arguments :initform '() :accessor emitter-arguments
+              :documentation "An alist from the names of the arguments of a routine
+to their positions.")
+   (instruction :initform nil :accessor emitter-instruction
+                :documentation "The instruction whose action is translated, or NIL.")
+   (exits :initform '() :accessor emitter-exits
+          :documentation "The labels that end the loops being translated, innermost first.")
+   (return-label :initform nil :accessor emitter-return-label
+                 :documentation "The label of the epilogue of the routine being
+translated, or NIL outside a routine."))
+  (:documentation "The state of the translation of the semantic expressions of a
+machine into the assembly language of a target."))
+
+(defvar *label-counter* 0
+  "The number of labels generated so far, for unique local labels.")
+
+(defun new-label ()
+  "Return a new local label of the assembler."
+  (format nil ".L~D" (incf *label-counter*)))
+
+(defun mangle (prefix name)
+  "Return a label of the assembler for NAME, a symbol or string, with PREFIX."
+  (with-output-to-string (stream)
+    (write-string prefix stream)
+    (loop for character across (string-downcase (string name))
+          do (write-char (if (alphanumericp character) character #\_) stream))))
+
+(defun make-emitter (target machine)
+  "Return an EMITTER for MACHINE on TARGET, with the storage of MACHINE assigned
+to the storage registers of TARGET in order."
+  (let ((registers (convention target :storage-registers))
+        (storage '()))
+    (dolist (entry (machine-storage machine))
+      (when (null registers)
+        (error "The target has too few registers for the storage of the machine."))
+      (push (cons (symbol-name (first entry)) (register-operand (pop registers)))
+            storage))
+    (make-instance 'emitter
+                   :target target :machine machine :storage (nreverse storage)
+                   :free (mapcar #'register-operand (convention target :scratch)))))
+
+(defun emit-line (emitter line)
+  "Add LINE to the output of EMITTER."
+  (push line (emitter-lines emitter)))
+
+;;; Rendering templates
+
+(defun %literal-value (form bindings)
+  "Evaluate FORM, a literal of a template: an integer, a variable bound to an
+integer, or (+ ...), (- ...) or (* ...) of literals."
+  (cond ((integerp form) form)
+        ((affix-variable-p form)
+         (let ((value (cdr (assoc (symbol-name form) bindings :test #'string-equal))))
+           (unless (integerp value)
+             (error "~A is not bound to an integer." form))
+           value))
+        ((and (consp form) (symbolp (first form)) (member (symbol-name (first form)) '("+" "-" "*") :test #'string=))
+         (apply (intern (symbol-name (first form)) '#:common-lisp)
+                (mapcar (lambda (argument) (%literal-value argument bindings)) (rest form))))
+        (t (error "~S is not a literal of a template." form))))
+
+(defun %render-operand (emitter form bindings)
+  "Return the text of the operand FORM of a template under BINDINGS."
+  (cond ((stringp form) form)
+        ((integerp form) (princ-to-string form))
+        ((affix-variable-p form)
+         (let ((binding (assoc (symbol-name form) bindings :test #'string-equal)))
+           (unless binding
+             (error "The variable ~A of a template is not bound." form))
+           (let ((value (cdr binding)))
+             (if (stringp value) value (princ-to-string value)))))
+        ((and (consp form) (keywordp (first form)))
+         (%sub-register (emitter-target emitter)
+                        (%render-operand emitter (second form) bindings)
+                        (first form)))
+        ((and (consp form) (symbolp (first form)) (member (symbol-name (first form)) '("+" "-" "*") :test #'string=))
+         (princ-to-string (%literal-value form bindings)))
+        ((consp form)
+         (apply #'concatenate 'string
+                (mapcar (lambda (part) (%render-operand emitter part bindings)) form)))
+        (t (error "~S is not an operand of a template." form))))
+
+(defun %render-instruction (emitter form bindings)
+  "Return the line of assembler for the instruction FORM of a template."
+  (if (eq (first form) :label)
+      (format nil "~A:" (%render-operand emitter (second form) bindings))
+      (format nil "~8T~A~@[~8T~{~A~^, ~}~]"
+              (first form)
+              (mapcar (lambda (operand) (%render-operand emitter operand bindings))
+                      (rest form)))))
+
+(defun named-template (emitter key)
+  "Return the properties of the template named KEY of the target of EMITTER."
+  (or (cdr (assoc key (target-named-templates (emitter-target emitter))))
+      (error "The target has no template ~S." key)))
+
+(defun %pc-binding (emitter)
+  "Return the binding of ?PC: the register of the program counter."
+  (let ((entry (find :program-counter (machine-storage (emitter-machine emitter))
+                     :key #'second)))
+    (and entry
+         (cons "?PC" (cdr (assoc (symbol-name (first entry)) (emitter-storage emitter)
+                                 :test #'string=))))))
+
+(defun emit-named (emitter key &rest bindings)
+  "Emit the template named KEY with BINDINGS, a property list of variable names
+(strings such as \"?VALUE\") and values."
+  (let ((alist (loop for (name value) on bindings by #'cddr collect (cons name value)))
+        (pc (%pc-binding emitter)))
+    (when pc (push pc alist))
+    (dolist (form (getf (named-template emitter key) :emit))
+      (emit-line emitter (%render-instruction emitter form alist)))))
+
+(defun render-named-operand (emitter key &rest bindings)
+  "Return the operand given by the template named KEY with BINDINGS; the
+template's :EMIT holds a single operand form."
+  (let ((alist (loop for (name value) on bindings by #'cddr collect (cons name value))))
+    (%render-operand emitter (first (getf (named-template emitter key) :emit)) alist)))
+
+;;; Temporaries
+
+(defun allocate-temporary (emitter)
+  "Allocate a scratch register of EMITTER and return its operand."
+  (let ((register (pop (emitter-free emitter))))
+    (unless register
+      (error "The expression needs more scratch registers than the target has."))
+    (push register (emitter-live emitter))
+    register))
+
+(defun free-temporary (emitter register)
+  "Return the scratch REGISTER to EMITTER. Other operands are ignored."
+  (when (member register (emitter-live emitter) :test #'string=)
+    (setf (emitter-live emitter) (remove register (emitter-live emitter) :test #'string=))
+    (push register (emitter-free emitter))))
+
+(defun %temporary-p (emitter operand)
+  "True when OPERAND is a scratch register in use."
+  (member operand (emitter-live emitter) :test #'string=))
+
+;;; Pattern matching
+
+(defun %match (pattern expression bindings)
+  "Match EXPRESSION against PATTERN, extending the alist BINDINGS. A variable
+binds an integer or a subexpression. Return the bindings and true, or NIL and
+false."
+  (cond ((affix-variable-p pattern)
+         (values (acons (symbol-name pattern) expression bindings) t))
+        ((symbolp pattern)
+         (if (and (symbolp expression) (string-equal (symbol-name pattern) (symbol-name expression)))
+             (values bindings t)
+             (values nil nil)))
+        ((integerp pattern)
+         (if (eql pattern expression) (values bindings t) (values nil nil)))
+        ((and (consp pattern) (consp expression) (= (length pattern) (length expression)))
+         (loop for p in pattern
+               for e in expression
+               do (multiple-value-bind (extended matched) (%match p e bindings)
+                    (unless matched (return (values nil nil)))
+                    (setf bindings extended))
+               finally (return (values bindings t))))
+        (t (values nil nil))))
+
+(defun %constraint-holds-p (constraint value)
+  "True when the integer VALUE satisfies the constraint keyword CONSTRAINT."
+  (and (integerp value)
+       (ecase constraint
+         (:imm32 (<= (- (expt 2 31)) value (1- (expt 2 31))))
+         (:imm8 (<= 0 value 63)))))
+
+(defun find-pattern-template (emitter expression)
+  "Return the first template of the target of EMITTER whose pattern matches
+EXPRESSION and whose constraints hold, with the bindings of the match."
+  (dolist (entry (target-pattern-templates (emitter-target emitter)) (values nil nil))
+    (multiple-value-bind (bindings matched) (%match (car entry) expression '())
+      (when (and matched
+                 (every (lambda (where)
+                          (%constraint-holds-p
+                           (second where)
+                           (cdr (assoc (symbol-name (first where)) bindings :test #'string=))))
+                        (getf (cdr entry) :where)))
+        (return (values (cdr entry) bindings))))))
+
+;;; Names
+
+(defun %storage-operand (emitter name)
+  "Return the register operand of the storage NAME, or NIL."
+  (and (symbolp name)
+       (cdr (assoc (symbol-name name) (emitter-storage emitter) :test #'string-equal))))
+
+(defun %local-operand (emitter name)
+  "Return the frame operand of the local or argument NAME, or NIL."
+  (and (symbolp name)
+       (let ((local (assoc (symbol-name name) (emitter-locals emitter) :test #'string-equal))
+             (argument (assoc (symbol-name name) (emitter-arguments emitter)
+                              :test #'string-equal)))
+         (cond (local (render-named-operand emitter :local "?N" (cdr local)))
+               (argument (render-named-operand emitter :argument "?N" (cdr argument)))))))
+
+(defun %operand-expression (emitter name)
+  "Return (operand width signedness offset) for the operand NAME of the
+instruction being translated, or NIL."
+  (let ((instruction (emitter-instruction emitter)))
+    (when (and instruction (symbolp name))
+      (loop with offset = 0
+            for (field width constant) in (instruction-image instruction)
+            when (and (null constant) (string= (symbol-name field) (symbol-name name)))
+              return (list 'operand width
+                           (if (%signed-type-p (emitter-machine emitter)
+                                               (%parameter-type instruction field))
+                               :signed :unsigned)
+                           offset)
+            do (incf offset (/ width 8))))))
+
+(defun %head (expression)
+  "Return the name of the operator of EXPRESSION, upcased, or NIL."
+  (and (consp expression) (symbolp (first expression)) (string-upcase (symbol-name (first expression)))))
+
+;;; Values
+
+(defun move-to-temporary (emitter source)
+  "Copy the operand SOURCE into a new temporary and return it."
+  (let ((register (allocate-temporary emitter)))
+    (emit-named emitter :move "?SOURCE" source "?DESTINATION" register)
+    register))
+
+(defun lower-value (emitter expression)
+  "Emit code that computes the value of EXPRESSION, and return the operand of a
+new temporary that holds it. The caller frees the temporary."
+  (let ((head (%head expression)))
+    (cond ((stringp expression)
+           ;; An operand already computed into a temporary: its ownership
+           ;; passes to the caller.
+           expression)
+          ((integerp expression)
+           (lower-value emitter (list (quote constant) (quote w64) expression)))
+          ((symbolp expression)
+           (let ((operand (or (%storage-operand emitter expression)
+                              (%local-operand emitter expression))))
+             (cond (operand (move-to-temporary emitter operand))
+                   ((%operand-expression emitter expression)
+                    (lower-value emitter (%operand-expression emitter expression)))
+                   (t (error "~A is not storage, a local or an operand." expression)))))
+          ((equal head "ADDRESS")
+           (let ((register (allocate-temporary emitter)))
+             (emit-named emitter :address "?LABEL" (mangle "data_" (second expression))
+                         "?RESULT" register)
+             register))
+          ((equal head "CALL") (lower-call emitter expression))
+          ((equal head "TRAP") (lower-call emitter (cons 'call (rest expression))))
+          ((equal head "SYSTEM-CALL") (lower-system-call emitter expression))
+          ((equal head "POP")
+           (let* ((stack (second expression))
+                  (register (lower-value emitter (list 'load 'w64 stack))))
+             (lower-effect emitter (list 'set stack
+                                         (list 'add 'w64 stack (list 'constant 'w64 8))))
+             register))
+          ((equal head "PEEK")
+           (lower-value emitter (list 'load 'w64
+                                      (list 'add 'w64 (second expression)
+                                            (list 'constant 'w64 (* 8 (third expression)))))))
+          (t (lower-by-template emitter expression)))))
+
+(defun lower-by-template (emitter expression)
+  "Translate EXPRESSION by the first template whose pattern matches it, and
+return the operand of its result, or NIL when the template has no result."
+  (multiple-value-bind (template bindings) (find-pattern-template emitter expression)
+    (cond (template
+           (let* ((operands
+                    (loop for (name . value) in (reverse bindings)
+                          collect (cons name
+                                        (if (or (integerp value) (keywordp value))
+                                            value
+                                            (lower-value emitter value)))))
+                  (result-variable (getf template :result))
+                  (result (and result-variable
+                               (cdr (assoc (symbol-name result-variable) operands
+                                           :test #'string=))))
+                  (pc (%pc-binding emitter)))
+             (when (and (null result)
+                        (find-if (lambda (part)
+                                   (and (affix-variable-p part)
+                                        (string-equal (symbol-name part) "?RESULT")))
+                                 (%flatten (getf template :emit))))
+               (setf result (allocate-temporary emitter))
+               (push (cons "?RESULT" result) operands))
+             (when pc (push pc operands))
+             (dolist (form (getf template :emit))
+               (emit-line emitter (%render-instruction emitter form operands)))
+             (loop for (nil . value) in operands
+                   when (and (stringp value) (not (equal value result)))
+                     do (free-temporary emitter value))
+             result))
+          ((equal (%head expression) "CONSTANT")
+           (let ((register (allocate-temporary emitter)))
+             (emit-named emitter :load-constant "?N" (third expression) "?RESULT" register)
+             register))
+          (t (error "No template of the target matches ~S." expression)))))
+
+(defun %flatten (tree)
+  "Return the atoms of TREE in order."
+  (cond ((null tree) nil)
+        ((atom tree) (list tree))
+        (t (append (%flatten (car tree)) (%flatten (cdr tree))))))
+
+(defun lower-call (emitter expression)
+  "Emit a call of the routine named by (call routine argument ...) and return a
+new temporary holding its result."
+  (let ((temporaries (mapcar (lambda (argument) (lower-value emitter argument))
+                             (cddr expression))))
+    (dolist (temporary (reverse temporaries))
+      (emit-named emitter :push-argument "?VALUE" temporary))
+    (emit-named emitter :call "?ROUTINE" (mangle "routine_" (second expression)))
+    (when temporaries
+      (emit-named emitter :drop-arguments "?N" (length temporaries)))
+    (mapc (lambda (temporary) (free-temporary emitter temporary)) temporaries)
+    (move-to-temporary emitter (register-operand (convention (emitter-target emitter) :result)))))
+
+(defun lower-system-call (emitter expression)
+  "Emit a call of the operating system for (system-call number argument ...)
+and return a new temporary holding its result. Temporaries in use are saved
+around the call, which may change any scratch register."
+  (let* ((target (emitter-target emitter))
+         (temporaries (mapcar (lambda (argument) (lower-value emitter argument))
+                              (cddr expression)))
+         (saved (reverse (emitter-live emitter)))
+         (count (length saved)))
+    (dolist (register saved)
+      (emit-named emitter :save "?VALUE" register))
+    (loop for temporary in temporaries
+          for argument in (convention target :system-call-arguments)
+          for index = (position temporary saved :test #'string=)
+          do (emit-named emitter :move
+                         "?SOURCE" (render-named-operand emitter :saved "?N" (- count index 1))
+                         "?DESTINATION" (register-operand argument)))
+    (emit-named emitter :load-constant "?N" (second expression)
+                "?RESULT" (register-operand (convention target :result)))
+    (emit-named emitter :system-call)
+    (dolist (register (reverse saved))
+      (emit-named emitter :restore "?VALUE" register))
+    (mapc (lambda (temporary) (free-temporary emitter temporary)) temporaries)
+    (move-to-temporary emitter (register-operand (convention target :result)))))
+
+;;; Effects
+
+(defun %control-transfer-p (expression)
+  "True when EXPRESSION ends the action of an instruction by transferring control."
+  (member (%head expression) '("NEXT" "JUMP" "DISPATCH") :test #'equal))
+
+(defun lower-effect (emitter expression)
+  "Emit code that performs EXPRESSION for its effect."
+  (let ((head (%head expression)))
+    (cond
+      ((equal head "SEQ")
+       (dolist (form (rest expression)) (lower-effect emitter form)))
+      ((equal head "LET")
+       (let ((saved (emitter-locals emitter)))
+         (dolist (binding (second expression))
+           (let ((register (lower-value emitter (second binding)))
+                 (slot (emitter-slot-count emitter)))
+             (incf (emitter-slot-count emitter))
+             (push (cons (symbol-name (first binding)) slot) (emitter-locals emitter))
+             (emit-named emitter :move "?SOURCE" register
+                         "?DESTINATION" (render-named-operand emitter :local "?N" slot))
+             (free-temporary emitter register)))
+         (dolist (form (cddr expression)) (lower-effect emitter form))
+         (setf (emitter-locals emitter) saved)))
+      ((equal head "SET")
+       (let* ((place (second expression))
+              (destination (or (%storage-operand emitter place)
+                               (%local-operand emitter place)
+                               (error "~A is not storage or a local." place)))
+              (register (lower-value emitter (third expression))))
+         (emit-named emitter :move "?SOURCE" register "?DESTINATION" destination)
+         (free-temporary emitter register)))
+      ((equal head "PUSH")
+       ;; The value is computed before the stack pointer changes, since it may
+       ;; refer to the stack.
+       (let* ((stack (second expression))
+              (register (lower-value emitter (third expression))))
+         (lower-effect emitter (list 'set stack (list 'sub 'w64 stack (list 'constant 'w64 8))))
+         (lower-by-template emitter (list 'store 'w64 stack register))))
+      ((equal head "IF")
+       (let ((else-label (new-label))
+             (end-label (new-label))
+             (condition (lower-value emitter (second expression))))
+         (emit-named emitter :branch-zero "?VALUE" condition "?LABEL" else-label)
+         (free-temporary emitter condition)
+         (lower-effect emitter (third expression))
+         (emit-named emitter :jump "?LABEL" end-label)
+         (emit-named emitter :label "?LABEL" else-label)
+         (when (fourth expression) (lower-effect emitter (fourth expression)))
+         (emit-named emitter :label "?LABEL" end-label)))
+      ((equal head "LOOP")
+       (let ((start (new-label)) (end (new-label)))
+         (emit-named emitter :label "?LABEL" start)
+         (push end (emitter-exits emitter))
+         (dolist (form (rest expression)) (lower-effect emitter form))
+         (pop (emitter-exits emitter))
+         (emit-named emitter :jump "?LABEL" start)
+         (emit-named emitter :label "?LABEL" end)))
+      ((equal head "EXIT")
+       (unless (emitter-exits emitter) (error "(exit) outside a loop."))
+       (emit-named emitter :jump "?LABEL" (first (emitter-exits emitter))))
+      ((equal head "RETURN")
+       (when (second expression)
+         (let ((register (lower-value emitter (second expression))))
+           (emit-named emitter :move "?SOURCE" register
+                       "?DESTINATION" (register-operand (convention (emitter-target emitter) :result)))
+           (free-temporary emitter register)))
+       (emit-named emitter :jump "?LABEL" (or (emitter-return-label emitter)
+                                              (error "(return) outside a routine."))))
+      ((equal head "NEXT")
+       (emit-named emitter :advance "?N" (instruction-length (emitter-instruction emitter)))
+       (emit-named emitter :dispatch))
+      ((equal head "JUMP")
+       (let ((register (lower-value emitter (second expression))))
+         (when (emitter-instruction emitter)
+           (emit-named emitter :advance "?N" (instruction-length (emitter-instruction emitter))))
+         (emit-named emitter :advance-by "?VALUE" register)
+         (free-temporary emitter register)
+         (emit-named emitter :dispatch)))
+      ((equal head "DISPATCH")
+       (emit-named emitter :dispatch))
+      ((member head '("STORE") :test #'equal)
+       (lower-by-template emitter expression))
+      (t
+       (let ((register (lower-value emitter expression)))
+         (when register (free-temporary emitter register)))))))
+
+(defun lower-expression (target machine expression)
+  "Return the lines of assembler that perform EXPRESSION, a semantic expression
+of MACHINE, on TARGET. Intended for tests and inspection."
+  (let ((emitter (make-emitter target machine)))
+    (lower-effect emitter expression)
+    (reverse (emitter-lines emitter))))
