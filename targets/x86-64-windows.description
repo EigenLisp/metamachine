@@ -41,7 +41,7 @@
 (convention :assembler ("x86_64-w64-mingw32-as"))
 (convention :linker ("x86_64-w64-mingw32-ld" "--subsystem" "console" "-e" "_start"
                      "--stack" "8388608"))
-(convention :libraries ("-L/usr/x86_64-w64-mingw32/lib" "-lkernel32" "-lshell32" "-lws2_32"))
+(convention :libraries ("-L/usr/x86_64-w64-mingw32/lib" "-lkernel32" "-lshell32" "-lws2_32" "-liphlpapi"))
 (convention :executable-suffix ".exe")
 
 ;;; Control templates. In these, ?LABEL, ?ROUTINE, ?N and ?FRAME are literals;
