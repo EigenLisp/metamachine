@@ -66,6 +66,14 @@
 (template :restore :emit (("popq" ?value)))
 (template :saved :emit (((* 8 ?n) "(%rsp)")))
 (template :system-call :emit (("syscall")))
+;;; A system call whose number is in ?NUMBER and whose six arguments are the
+;;; words at the address in ?BLOCK. RCX, which the call changes, holds the
+;;; address while the arguments are loaded.
+(template :system-call-block
+  :emit (("movq" ?block "%rcx") ("movq" ?number "%rax")
+         ("movq" "(%rcx)" "%rdi") ("movq" "8(%rcx)" "%rsi") ("movq" "16(%rcx)" "%rdx")
+         ("movq" "24(%rcx)" "%r10") ("movq" "32(%rcx)" "%r8") ("movq" "40(%rcx)" "%r9")
+         ("syscall")))
 
 ;;; Interpreter templates. ?PC is the register of the storage of kind
 ;;; :program-counter.

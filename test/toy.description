@@ -57,9 +57,11 @@
 
 (routine start ()
   :action
-  (seq ;; With arguments, exit at once with their count plus 10.
+  (seq ;; With arguments, exit at once with their count plus 10, through a
+       ;; system call whose number and arguments are values.
        (if (lt-u w64 (constant w64 1) (load w64 (entry-stack)))
-           (system-call 60 (add w64 (load w64 (entry-stack)) (constant w64 10))))
+           (seq (store w64 (address stack-area) (add w64 (load w64 (entry-stack)) (constant w64 10)))
+                (system-call-block (constant w64 60) (address stack-area))))
        (set stack (add w64 (address stack-area) (constant w64 65536)))
        (let ((length (constant w64 0)))
          (loop (let ((count (system-call 0 (constant w64 0)

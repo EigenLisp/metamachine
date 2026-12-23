@@ -133,20 +133,32 @@ through a table of 256 entries indexed by the first octet of the instruction."
                             "op_invalid"))))
             (dolist (line (%data-lines machine)) (write-line line stream))))))))
 
+(defun %tool-convention (target key default)
+  "Return the convention KEY of TARGET, or DEFAULT when TARGET has none."
+  (let ((entry (assoc key (target-conventions target))))
+    (if entry (cdr entry) default)))
+
 (defun build-kernel (machine target directory &key (name "kernel"))
-  "Generate the kernel of MACHINE on TARGET into DIRECTORY, assemble it with the
-GNU assembler and link it with the GNU linker. Return the pathname of the
-executable."
+  "Generate the kernel of MACHINE on TARGET into DIRECTORY, assemble and link it
+with the commands of the conventions :ASSEMBLER and :LINKER of TARGET, by
+default the GNU assembler and linker of the host, and return the pathname of
+the executable. The convention :EXECUTABLE-SUFFIX, by default empty, ends the
+name of the executable."
   (let* ((directory (uiop:ensure-directory-pathname directory))
          (source (merge-pathnames (format nil "~A.s" name) directory))
          (object (merge-pathnames (format nil "~A.o" name) directory))
-         (executable (merge-pathnames name directory)))
+         (executable (merge-pathnames
+                      (concatenate 'string name (%tool-convention target :executable-suffix ""))
+                      directory)))
     (ensure-directories-exist source)
     (with-open-file (stream source :direction :output :if-exists :supersede
                                    :external-format :utf-8)
       (write-string (generate-kernel machine target) stream))
-    (uiop:run-program (list "as" "-o" (namestring object) (namestring source))
+    (uiop:run-program (append (%tool-convention target :assembler '("as"))
+                              (list "-o" (namestring object) (namestring source)))
                       :error-output :string)
-    (uiop:run-program (list "ld" "-o" (namestring executable) (namestring object))
+    (uiop:run-program (append (%tool-convention target :linker '("ld"))
+                              (list "-o" (namestring executable) (namestring object))
+                              (%tool-convention target :libraries '()))
                       :error-output :string)
     executable))
