@@ -35,11 +35,16 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q sbcl binutils-mingw-w64-x86-64 mingw-w64-x86-64-dev wine64
-          # Wine runs with a clean environment and a prefix of its own.
-          printf '%s\n' '#!/bin/sh' \
-            'exec env -i HOME="$HOME" PATH=/usr/bin:/bin WINEPREFIX="$HOME/.wine64" WINEDEBUG=-all /usr/lib/wine/wine64 "$@"' \
-            > "$RUNNER_TEMP/wine.sh"
+          # Wine runs with a clean environment and a prefix of its own. Its
+          # 64-bit loader is wine64 in older packages and wine in newer ones.
+          cat > "$RUNNER_TEMP/wine.sh" <<'SCRIPT'
+          #!/bin/sh
+          W=/usr/lib/wine/wine64
+          [ -x "$W" ] || W=$(command -v wine64 || command -v wine)
+          exec env -i HOME="$HOME" PATH=/usr/bin:/bin WINEPREFIX="$HOME/.wine64" WINEDEBUG=-all "$W" "$@"
+          SCRIPT
           chmod +x "$RUNNER_TEMP/wine.sh"
+          "$RUNNER_TEMP/wine.sh" --version
           "$RUNNER_TEMP/wine.sh" wineboot -i || true
           echo "EIGL_WINE=$RUNNER_TEMP/wine.sh" >> "$GITHUB_ENV"
       - name: Run the tests
