@@ -56,6 +56,12 @@ conventions and templates."))
   "Return the assembler operand of the register named NAME, such as \"%rsi\"."
   (format nil "%~(~A~)" name))
 
+(defun register-operand-p (target operand)
+  "True when OPERAND, the text of an operand, names a register of TARGET."
+  (and (stringp operand)
+       (assoc (string-left-trim "%" operand) (target-registers target) :test #'string=)
+       t))
+
 (defun %sub-register (target operand key)
   "Return the name of the part KEY (:LOW32, :LOW16 or :LOW8) of the register
 whose operand is OPERAND."
@@ -211,6 +217,20 @@ template's :EMIT holds a single operand form."
   (let ((alist (loop for (name value) on bindings by #'cddr collect (cons name value))))
     (%render-operand emitter (first (getf (named-template emitter key) :emit)) alist)))
 
+(defun emit-move (emitter source destination)
+  "Emit a copy of the operand SOURCE to the operand DESTINATION: nothing when
+they are the same, the template :MOVE when either is a register, and the
+template :MOVE-MEMORY, which passes through a fixed scratch register, when
+both are in memory."
+  (let ((target (emitter-target emitter)))
+    (unless (equal source destination)
+      (emit-named emitter
+                  (if (or (register-operand-p target source)
+                          (register-operand-p target destination))
+                      :move
+                      :move-memory)
+                  "?SOURCE" source "?DESTINATION" destination))))
+
 ;;; Temporaries
 
 (defun allocate-temporary (emitter)
@@ -356,7 +376,7 @@ matches it, while translating for native code, or EXPRESSION itself."
 (defun move-to-temporary (emitter source)
   "Copy the operand SOURCE into a new temporary and return it."
   (let ((register (allocate-temporary emitter)))
-    (emit-named emitter :move "?SOURCE" source "?DESTINATION" register)
+    (emit-move emitter source register)
     register))
 
 (defun lower-value (emitter expression)
@@ -433,18 +453,44 @@ new temporary that holds it. The caller frees the temporary."
                                           (list 'shl 'w64 depth (list 'constant 'w64 3))))))))
           (t (lower-by-template emitter expression)))))
 
-(defun lower-by-template (emitter expression)
+(defparameter +impure-heads+
+  '("CALL" "CALL-ADDRESS" "CALL-ENTRY" "TRAP" "SYSTEM-CALL" "SYSTEM-CALL-BLOCK"
+    "HOST-CALL" "POP")
+  "The operators of expressions that may change the storage of the machine.")
+
+(defun %pure-p (expression)
+  "True when EXPRESSION cannot change the storage of the machine."
+  (or (atom expression)
+      (and (not (member (%head expression) +impure-heads+ :test #'equal))
+           (every #'%pure-p (rest expression)))))
+
+(defun %direct-storage (emitter variable value result-variable bindings)
+  "The register of the storage that VALUE names, when the template's variable
+VARIABLE may be that register itself: VARIABLE is not the template's result,
+which the template changes, and no other operand can change the storage before
+the template reads it. Otherwise NIL."
+  (and (symbolp value)
+       (not (and result-variable (string= variable (symbol-name result-variable))))
+       (not (and (emitter-native emitter) (%program-counter-p emitter value)))
+       (every (lambda (binding) (%pure-p (cdr binding))) bindings)
+       (%storage-operand emitter value)))
+
+(defun lower-by-template (emitter expression &optional preset)
   "Translate EXPRESSION by the first template whose pattern matches it, and
-return the operand of its result, or NIL when the template has no result."
+return the operand of its result, or NIL when the template has no result.
+PRESET is an alist from variables of the template to operands that they take
+as they are, without being computed into temporaries."
   (multiple-value-bind (template bindings) (find-pattern-template emitter expression)
     (cond (template
-           (let* ((operands
+           (let* ((result-variable (getf template :result))
+                  (operands
                     (loop for (name . value) in (reverse bindings)
                           collect (cons name
-                                        (if (or (integerp value) (keywordp value))
-                                            value
-                                            (lower-value emitter value)))))
-                  (result-variable (getf template :result))
+                                        (cond ((or (integerp value) (keywordp value)) value)
+                                              ((cdr (assoc name preset :test #'string=)))
+                                              ((%direct-storage emitter name value
+                                                                result-variable bindings))
+                                              (t (lower-value emitter value))))))
                   (result (and result-variable
                                (cdr (assoc (symbol-name result-variable) operands
                                            :test #'string=))))
@@ -538,9 +584,9 @@ around the call, which may change any scratch register."
     (loop for temporary in temporaries
           for argument in (convention target :system-call-arguments)
           for index = (position temporary saved :test #'string=)
-          do (emit-named emitter :move
-                         "?SOURCE" (render-named-operand emitter :saved "?N" (- count index 1))
-                         "?DESTINATION" (register-operand argument)))
+          do (emit-move emitter
+                        (render-named-operand emitter :saved "?N" (- count index 1))
+                        (register-operand argument)))
     (emit-named emitter :load-constant "?N" (second expression)
                 "?RESULT" (register-operand (convention target :result)))
     (emit-named emitter :system-call)
@@ -596,6 +642,24 @@ around the call."
 
 ;;; Effects
 
+(defun %lower-in-place (emitter place destination value)
+  "When VALUE, an expression to be stored in the storage PLACE whose register
+is DESTINATION, matches a template whose result is the operand PLACE itself,
+as (sub w64 stack (constant w64 8)) does, emit that template on DESTINATION
+and return DESTINATION. Otherwise emit nothing and return NIL."
+  (and (%storage-operand emitter place)
+       (not (and (emitter-native emitter) (%program-counter-p emitter place)))
+       (%pure-p value)
+       (multiple-value-bind (template bindings) (find-pattern-template emitter value)
+         (let* ((result-variable (and template (getf template :result)))
+                (operand (and result-variable
+                              (cdr (assoc (symbol-name result-variable) bindings
+                                          :test #'string=)))))
+           (and (symbolp operand)
+                (string-equal (symbol-name operand) (symbol-name place))
+                (lower-by-template emitter value
+                                   (list (cons (symbol-name result-variable) destination))))))))
+
 (defun %control-transfer-p (expression)
   "True when EXPRESSION ends the action of an instruction by transferring control."
   (member (%head expression) '("NEXT" "JUMP" "DISPATCH" "HOST-RETURN" "JUMP-ADDRESS" "INTERPRET") :test #'equal))
@@ -614,8 +678,7 @@ around the call."
                  (slot (emitter-slot-count emitter)))
              (incf (emitter-slot-count emitter))
              (push (cons (symbol-name (first binding)) slot) (emitter-locals emitter))
-             (emit-named emitter :move "?SOURCE" register
-                         "?DESTINATION" (render-named-operand emitter :local "?N" slot))
+             (emit-move emitter register (render-named-operand emitter :local "?N" slot))
              (free-temporary emitter register)))
          (dolist (form (cddr expression)) (lower-effect emitter form))
          (setf (emitter-locals emitter) saved)))
@@ -624,8 +687,14 @@ around the call."
               (destination (or (%storage-operand emitter place)
                                (%local-operand emitter place)
                                (error "~A is not storage or a local." place)))
-              (register (lower-value emitter (third expression))))
-         (emit-named emitter :move "?SOURCE" register "?DESTINATION" destination)
+              (value (third expression))
+              ;; Storage copied to a place needs no temporary.
+              (register (or (and (symbolp value)
+                                 (not (and (emitter-native emitter) (%program-counter-p emitter value)))
+                                 (%storage-operand emitter value))
+                            (%lower-in-place emitter place destination value)
+                            (lower-value emitter value))))
+         (emit-move emitter register destination)
          (free-temporary emitter register)))
       ((equal head "PUSH")
        ;; The value is computed before the stack pointer changes, since it may
@@ -659,8 +728,8 @@ around the call."
       ((equal head "RETURN")
        (when (second expression)
          (let ((register (lower-value emitter (second expression))))
-           (emit-named emitter :move "?SOURCE" register
-                       "?DESTINATION" (register-operand (convention (emitter-target emitter) :result)))
+           (emit-move emitter register
+                      (register-operand (convention (emitter-target emitter) :result)))
            (free-temporary emitter register)))
        (emit-named emitter :jump "?LABEL" (or (emitter-return-label emitter)
                                               (error "(return) outside a routine."))))
