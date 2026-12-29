@@ -338,3 +338,27 @@ within reach."
     (check-error "an operand no encoding admits is refused"
                  (lambda () (assemble-native set '(("movq" 1 2)))))))
 (register-test 'test-native-encodings)
+
+(defun test-native-calls-and-linkage ()
+  "CALL-ADDRESS calls native code indirectly, and an item of data of the kind
+:LINKAGE holds the addresses of the routines and data of the kernel."
+  (let ((lines (lower-expression (x86-64-target) (toy-machine)
+                                 '(set acc (call-address (load w64 (address heap)))))))
+    (check "an indirect call is written with *"
+           (find-if (lambda (line) (search "call *%" line)) lines)))
+  (let* ((machine (expand-machine
+                   (parse-text "(description d :kind :machine :word-size 64)
+                                (storage pc :kind :program-counter :mode w64)
+                                (field opcode 8)
+                                (data cell :reserve 8)
+                                (data links :linkage t)
+                                (routine start () :action (seq (call helper) (system-call 60 (constant w64 0))))
+                                (routine helper () :action (return (constant w64 0)))
+                                (rule halt () :image ((opcode 0)) :action (system-call 60 (constant w64 0)))")))
+         (source (generate-kernel machine (x86-64-target))))
+    (check "the linkage table lists the routines but START, then the data"
+           (equal (kernel-linkage machine) '((:routine "helper") (:data "cell"))))
+    (check "the kernel holds the addresses of the linkage table"
+           (and (search "data_links:" source) (search ".quad routine_helper" source)
+                (search ".quad data_cell" source)))))
+(register-test 'test-native-calls-and-linkage)

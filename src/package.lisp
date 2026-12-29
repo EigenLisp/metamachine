@@ -48,6 +48,7 @@
    #:expand-target
    #:lower-expression
    #:generate-kernel
+   #:kernel-linkage
    #:build-kernel)
   (:documentation "The EigenLisp Metamachine reads a description of a machine and
 a description of a target architecture, expands them into finite sets of
