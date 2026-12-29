@@ -92,7 +92,16 @@ to their positions.")
           :documentation "The labels that end the loops being translated, innermost first.")
    (return-label :initform nil :accessor emitter-return-label
                  :documentation "The label of the epilogue of the routine being
-translated, or NIL outside a routine."))
+translated, or NIL outside a routine.")
+   (native :initform nil :accessor emitter-native
+           :documentation "True while the action of an instruction is translated
+for native code (see TRANSLATE-NATIVE).")
+   (native-end :initform nil :accessor emitter-native-end
+               :documentation "The label of the end of the native code of the
+instruction being translated for native code.")
+   (holes :initform '() :accessor emitter-holes
+          :documentation "An alist from the sentinel values loaded in native code
+to the holes they stand for: the name of an operand, or :POSITION."))
   (:documentation "The state of the translation of the semantic expressions of a
 machine into the assembly language of a target."))
 
@@ -286,6 +295,11 @@ EXPRESSION and whose constraints hold, with the bindings of the match."
 instruction being translated, or NIL."
   (let ((instruction (emitter-instruction emitter)))
     (when (and instruction (symbolp name))
+      (when (emitter-native emitter)
+        (return-from %operand-expression
+          (and (find (symbol-name name) (instruction-parameters instruction)
+                     :key (lambda (parameter) (symbol-name (first parameter))) :test #'string=)
+               (list 'hole (intern (symbol-name name) :keyword)))))
       (loop with offset = 0
             for (field width constant) in (instruction-image instruction)
             when (and (null constant) (string= (symbol-name field) (symbol-name name)))
@@ -300,6 +314,43 @@ instruction being translated, or NIL."
   "Return the name of the operator of EXPRESSION, upcased, or NIL."
   (and (consp expression) (symbolp (first expression)) (string-upcase (symbol-name (first expression)))))
 
+
+;;; Native code
+
+(defparameter +sentinel-base+ #x7E5A1E0000000000
+  "The base of the sentinel values that stand for the holes of native code: the
+value of hole I is this plus I. No other constant of an action is expected to
+take these values; TRANSLATE-NATIVE checks that each is found once.")
+
+(defun %hole-value (emitter hole)
+  "The sentinel value that stands for HOLE, an operand name or :POSITION, in the
+native code being translated by EMITTER, allocated on first use."
+  (let ((entry (find hole (emitter-holes emitter) :key #'cdr :test #'equal)))
+    (if entry
+        (car entry)
+        (let ((value (+ +sentinel-base+ (length (emitter-holes emitter)))))
+          (push (cons value hole) (emitter-holes emitter))
+          value))))
+
+(defun %native-rewrite (emitter expression)
+  "EXPRESSION rewritten by the first rule of the :REWRITE of the machine that
+matches it, while translating for native code, or EXPRESSION itself."
+  (if (not (emitter-native emitter))
+      expression
+      (dolist (rule (getf (machine-native (emitter-machine emitter)) :rewrite) expression)
+        (multiple-value-bind (bindings matched) (%match (first rule) expression '())
+          (when matched
+            (return (substitute-affixes (second rule)
+                                        (mapcar (lambda (binding)
+                                                  (cons (intern (car binding) '#:eigl-description)
+                                                        (cdr binding)))
+                                                bindings))))))))
+
+(defun %program-counter-p (emitter name)
+  "True when NAME names the program counter of the machine of EMITTER."
+  (let ((entry (find :program-counter (machine-storage (emitter-machine emitter)) :key #'second)))
+    (and entry (symbolp name) (string-equal (symbol-name (first entry)) (symbol-name name)))))
+
 ;;; Values
 
 (defun move-to-temporary (emitter source)
@@ -311,6 +362,7 @@ instruction being translated, or NIL."
 (defun lower-value (emitter expression)
   "Emit code that computes the value of EXPRESSION, and return the operand of a
 new temporary that holds it. The caller frees the temporary."
+  (setf expression (%native-rewrite emitter expression))
   (let ((head (%head expression)))
     (cond ((stringp expression)
            ;; An operand already computed into a temporary: its ownership
@@ -318,6 +370,9 @@ new temporary that holds it. The caller frees the temporary."
            expression)
           ((integerp expression)
            (lower-value emitter (list (quote constant) (quote w64) expression)))
+          ((and (symbolp expression) (emitter-native emitter) (%program-counter-p emitter expression))
+           (lower-value emitter (or (getf (machine-native (emitter-machine emitter)) :program-counter)
+                                    (error "The machine gives no :PROGRAM-COUNTER for native code."))))
           ((symbolp expression)
            (let ((operand (or (%storage-operand emitter expression)
                               (%local-operand emitter expression))))
@@ -330,6 +385,25 @@ new temporary that holds it. The caller frees the temporary."
              (emit-named emitter :address "?LABEL" (mangle "data_" (second expression))
                          "?RESULT" register)
              register))
+          ((equal head "HOLE")
+           (let ((register (allocate-temporary emitter)))
+             (emit-named emitter :load-constant "?N" (%hole-value emitter (second expression)) "?RESULT" register)
+             register))
+          ((equal head "POSITION")
+           (unless (emitter-native emitter) (error "(position) outside native code."))
+           (lower-value emitter (list 'hole :position)))
+          ((equal head "JUMP-TARGET")
+           ;; The address of the native code of the instruction that the operand
+           ;; OFFSET reaches: a hole that the translation fills, as for a jump.
+           (unless (emitter-native emitter) (error "(jump-target) outside native code."))
+           (let ((register (allocate-temporary emitter)))
+             (emit-named emitter :address "?LABEL" "hole_jump" "?RESULT" register)
+             register))
+          ((equal head "HOST-STACK")
+           (let ((register (allocate-temporary emitter)))
+             (emit-named emitter :host-stack "?RESULT" register)
+             register))
+          ((equal head "CALL-ENTRY") (lower-call-entry emitter expression))
           ((equal head "ENTRY-STACK")
            ;; Only in the routine START: the stack pointer at the entry of the
            ;; kernel, where the operating system leaves its arguments.
@@ -438,6 +512,18 @@ holding the result. Temporaries in use are saved around the call."
     (free-temporary emitter address)
     (move-to-temporary emitter (register-operand (convention (emitter-target emitter) :result)))))
 
+(defun lower-call-entry (emitter expression)
+  "Emit a call of the entry named by (call-entry name), which shares the frame
+of the interpreter, and return a new temporary holding its result. Temporaries
+in use are saved around the call."
+  (let ((saved (reverse (emitter-live emitter))))
+    (dolist (register saved)
+      (emit-named emitter :save "?VALUE" register))
+    (emit-named emitter :call "?ROUTINE" (mangle "entry_" (second expression)))
+    (dolist (register (reverse saved))
+      (emit-named emitter :restore "?VALUE" register))
+    (move-to-temporary emitter (register-operand (convention (emitter-target emitter) :result)))))
+
 (defun lower-system-call (emitter expression)
   "Emit a call of the operating system for (system-call number argument ...)
 and return a new temporary holding its result. Temporaries in use are saved
@@ -512,10 +598,11 @@ around the call."
 
 (defun %control-transfer-p (expression)
   "True when EXPRESSION ends the action of an instruction by transferring control."
-  (member (%head expression) '("NEXT" "JUMP" "DISPATCH") :test #'equal))
+  (member (%head expression) '("NEXT" "JUMP" "DISPATCH" "HOST-RETURN" "JUMP-ADDRESS" "INTERPRET") :test #'equal))
 
 (defun lower-effect (emitter expression)
   "Emit code that performs EXPRESSION for its effect."
+  (setf expression (%native-rewrite emitter expression))
   (let ((head (%head expression)))
     (cond
       ((equal head "SEQ")
@@ -577,6 +664,30 @@ around the call."
            (free-temporary emitter register)))
        (emit-named emitter :jump "?LABEL" (or (emitter-return-label emitter)
                                               (error "(return) outside a routine."))))
+      ((and (emitter-native emitter) (member head '("NEXT" "DISPATCH") :test #'equal))
+       ;; In native code, the next instruction follows; a dispatch, after a
+       ;; trap, also continues there.
+       (emit-named emitter :jump "?LABEL" (emitter-native-end emitter)))
+      ((and (emitter-native emitter) (equal head "JUMP"))
+       ;; The target is the native code of the instruction that the operand
+       ;; reaches, a hole that the translation fills.
+       (unless (and (symbolp (second expression)) (%operand-expression emitter (second expression)))
+         (error "In native code, (jump ...) takes an operand: ~S." expression))
+       (emit-named emitter :jump "?LABEL" "hole_jump"))
+      ((equal head "SET-HOST-STACK")
+       (let ((register (lower-value emitter (second expression))))
+         (emit-named emitter :set-host-stack "?VALUE" register)
+         (free-temporary emitter register)))
+      ((equal head "INTERPRET")
+       ;; Dispatches the instruction at the program counter, in native code too:
+       ;; native code enters the interpreter so.
+       (emit-named emitter :dispatch))
+      ((equal head "HOST-RETURN")
+       (emit-named emitter :host-return))
+      ((equal head "JUMP-ADDRESS")
+       (let ((register (lower-value emitter (second expression))))
+         (emit-named emitter :jump-address "?ADDRESS" register)
+         (free-temporary emitter register)))
       ((equal head "NEXT")
        (emit-named emitter :advance "?N" (instruction-length (emitter-instruction emitter)))
        (emit-named emitter :dispatch))
