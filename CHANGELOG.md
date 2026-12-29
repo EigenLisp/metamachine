@@ -1,0 +1,85 @@
+# Changelog
+
+The versions of the EigenLisp Metamachine. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), and the versions follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), by the rule of the [plan](https://github.com/EigenLisp/design-specification/blob/main/plan/02-decisions.md), decision 2.4, item 7: each merged pull request that changes the Metamachine gives it a new version. The versions up to 0.8.0 were assigned on 2026-12-29 by that rule, and may differ from those that `eigl-metamachine.asd` stated at the time.
+
+## [0.8.0] - 2026-12-29
+
+[#9](https://github.com/EigenLisp/metamachine/pull/9)
+
+### Added
+
+- Routines marked `:inline t` are expanded at their call sites: as a value when the action is `(return value)`, and as an effect when the only `return` is the last form. Other calls stay ordinary calls.
+
+## [0.7.0] - 2026-12-29
+
+[#8](https://github.com/EigenLisp/metamachine/pull/8)
+
+### Changed
+
+- Routines no longer save the temporary registers in their prologues; each call saves those live across it.
+- A copy is one move when either operand is a register. Target descriptions must give the new template `:move-memory`, for a copy from memory to memory.
+- An update of a storage register by a constant, as for a push, is made in place, and a storage register that a template only reads is used directly.
+- Loads and stores at a constant offset use the displacement of the instruction.
+
+## [0.6.0] - 2026-12-29
+
+[#7](https://github.com/EigenLisp/metamachine/pull/7)
+
+### Added
+
+- The native code of instructions, for a copy-and-patch backend: a rule's `:native` action, entries of the kernel (`entry`), the form `native`, and `native-templates`.
+- The expressions `host-stack`, `set-host-stack`, `host-return`, `jump-address`, `call-entry` and `interpret`, and, in native code, `position` and `jump-target`.
+
+## [0.5.0] - 2026-12-29
+
+[#6](https://github.com/EigenLisp/metamachine/pull/6)
+
+### Added
+
+- The expression `call-address`, and the template `:call-address` of the targets.
+- The linkage table of a kernel, `(data name :linkage t)`, and the function `kernel-linkage`.
+
+## [0.4.0] - 2026-12-29
+
+[#5](https://github.com/EigenLisp/metamachine/pull/5)
+
+### Added
+
+- Descriptions of the kind `:instruction-set`, and `targets/x86-64.description`, the encodings of the x86-64 instructions that the kernels use.
+- An encoder generated from them: `encode-native`, `assemble-native` and `parse-assembly-line`, tested against the GNU assembler.
+
+## [0.3.0] - 2026-12-23
+
+[#4](https://github.com/EigenLisp/metamachine/pull/4)
+
+### Added
+
+- The Windows target links bcrypt, for the entropy of the system.
+
+## [0.2.0] - 2026-12-23
+
+[#3](https://github.com/EigenLisp/metamachine/pull/3)
+
+### Added
+
+- The expressions `system-call-block` and `host-call`.
+- Descriptions of the kind `:layer`, added to a machine description.
+- The conventions `:assembler`, `:linker`, `:libraries` and `:executable-suffix`.
+- The target x86-64 Windows, built with the MinGW-w64 binutils.
+
+## [0.1.0] - 2026-12-22
+
+[#2](https://github.com/EigenLisp/metamachine/pull/2)
+
+### Added
+
+- The Metamachine of the proof-of-concept pass: descriptions in the provisional notation, the expansion of affixes, an assembler and a disassembler, and a threaded interpreter kernel in x86-64 assembly, generated through the templates of the target.
+
+[0.8.0]: https://github.com/EigenLisp/metamachine/pull/9
+[0.7.0]: https://github.com/EigenLisp/metamachine/pull/8
+[0.6.0]: https://github.com/EigenLisp/metamachine/pull/7
+[0.5.0]: https://github.com/EigenLisp/metamachine/pull/6
+[0.4.0]: https://github.com/EigenLisp/metamachine/pull/5
+[0.3.0]: https://github.com/EigenLisp/metamachine/pull/4
+[0.2.0]: https://github.com/EigenLisp/metamachine/pull/3
+[0.1.0]: https://github.com/EigenLisp/metamachine/pull/2
