@@ -58,17 +58,20 @@ first, so that the prologue can reserve the slots its locals need."
 
 (defun kernel-linkage (machine)
   "The entries of the linkage table of the kernel of MACHINE, in order: a list
-of (:routine name) for each routine but START, then (:data name) for each item
-of static data other than the linkage table itself, with the names as
-lowercase strings. An item of data of the kind :LINKAGE holds the address of
-each entry, one word each, so that code made while the kernel runs can reach
-the routines and data of the kernel."
+of (:routine name) for each routine but START, (:entry name) for each entry,
+(:table \"dispatch-table\") for the table of dispatch of the interpreter, then
+(:data name) for each item of static data, the linkage table included, with
+the names as lowercase strings. An item of data of the kind :LINKAGE holds the
+address of each entry, one word each, so that code made while the kernel runs
+can reach the kernel."
   (append (loop for routine in (machine-routines machine)
                 unless (string-equal (routine-name routine) "START")
                   collect (list :routine (string-downcase (string (routine-name routine)))))
-          (loop for (name kind) in (machine-data machine)
-                unless (eq kind :linkage)
-                  collect (list :data (string-downcase (string name))))))
+          (loop for entry in (machine-entries machine)
+                collect (list :entry (string-downcase (string (routine-name entry)))))
+          (list (list :table "dispatch-table"))
+          (loop for (name) in (machine-data machine)
+                collect (list :data (string-downcase (string name))))))
 
 (defun %data-lines (machine)
   "Return the lines of assembler that define the static data of MACHINE. An item
@@ -90,7 +93,7 @@ of the kind :LINKAGE holds the linkage table (see KERNEL-LINKAGE)."
             (add "~8T.balign 8")
             (add "~A:" (mangle "data_" name))
             (loop for (entry-kind entry-name) in (kernel-linkage machine)
-                  do (add "~8T.quad ~A" (mangle (if (eq entry-kind :routine) "routine_" "data_") entry-name))))))
+                  do (add "~8T.quad ~A" (mangle (ecase entry-kind (:routine "routine_") (:entry "entry_") (:table "") (:data "data_")) entry-name))))))
       (add "~8T.bss")
       (dolist (item (machine-data machine))
         (destructuring-bind (name kind value) item
@@ -123,8 +126,12 @@ through a table of 256 entries indexed by the first octet of the instruction."
     (lower-effect emitter (if (%find-routine machine "INVALID-INSTRUCTION")
                               '(call invalid-instruction)
                               '(system-call 60 (constant w64 127))))
+    (dolist (entry (machine-entries machine))
+      (%translate-entry emitter entry))
     (setf handler-lines (emitter-lines emitter)
           (emitter-lines emitter) '())
+    ;; The native code of the instructions uses slots of the same frame.
+    (%lower-native-bodies emitter machine)
     (%reset-frame emitter)
     (lower-effect emitter (routine-action start))
     (let ((start-lines (emitter-lines emitter))
@@ -185,3 +192,101 @@ name of the executable."
                               (%tool-convention target :libraries '()))
                       :error-output :string)
     executable))
+
+(defun %translate-entry (emitter entry)
+  "Emit ENTRY, a routine without a frame of its own: like a handler, it shares
+the frame of the interpreter, and its action ends by transferring control."
+  (%reset-frame emitter)
+  (emit-line emitter "")
+  (emit-named emitter :label "?LABEL" (mangle "entry_" (routine-name entry)))
+  (lower-effect emitter (routine-action entry)))
+
+(defun %lower-native-bodies (emitter machine)
+  "Translate the action of each instruction of MACHINE for native code, in the
+frame of the interpreter, and return a list of (instruction lines holes) for
+each: the lines of assembler, ending with the label of their end, and the alist
+of the sentinel values of their holes. The lines are not added to the output
+of EMITTER."
+  (let ((outer (emitter-lines emitter))
+        (bodies '()))
+    (dolist (instruction (machine-instructions machine))
+      (%reset-frame emitter)
+      (setf (emitter-instruction emitter) instruction
+            (emitter-native emitter) t
+            (emitter-holes emitter) '()
+            (emitter-native-end emitter) (new-label)
+            (emitter-lines emitter) '())
+      (lower-effect emitter (or (instruction-native-action instruction)
+                                (instruction-action instruction)))
+      (emit-named emitter :label "?LABEL" (emitter-native-end emitter))
+      (push (list instruction (reverse (emitter-lines emitter)) (emitter-holes emitter)) bodies))
+    (setf (emitter-native emitter) nil
+          (emitter-lines emitter) outer)
+    (nreverse bodies)))
+
+(defun %octets-position (octets value)
+  "The positions in OCTETS at which the 64-bit little-endian VALUE is found."
+  (loop for start from 0 to (- (length octets) 8)
+        when (loop for index below 8
+                   always (= (aref octets (+ start index)) (ldb (byte 8 (* 8 index)) value)))
+          collect start))
+
+(defun native-templates (machine target instruction-set)
+  "The native code of each instruction of MACHINE on TARGET, encoded by
+INSTRUCTION-SET, for a translation of bytecode into native code by copying and
+filling holes. Return a list with one property list for each instruction:
+:NAME, its name as a lowercase string; :OPCODE; :LENGTH, of its bytecode;
+:OCTETS, a vector; :HOLES, a list of (hole position), where HOLE is the name of
+an operand, a lowercase string, or :POSITION, the position of the instruction in
+its bytecode, and POSITION that of a field of 64 bits to fill with it; :JUMPS,
+a list of (position end) for each field of 32 bits to fill with the
+displacement, from END, to the native code of the instruction that the operand
+OFFSET of a jump reaches; and :RELOCATIONS, a list of (1 position index end)
+against the linkage table (see KERNEL-LINKAGE), as INSTALL-CODE applies them.
+The translation of the interpreter is repeated first, so that the slots of the
+frame are those of the kernel that GENERATE-KERNEL makes."
+  (let* ((*label-counter* 0)
+         (emitter (make-emitter target machine))
+         (linkage (loop for (kind name) in (kernel-linkage machine)
+                        for index from 0
+                        collect (cons (mangle (ecase kind (:routine "routine_") (:entry "entry_") (:table "") (:data "data_")) name)
+                                      index))))
+    (setf (emitter-slot-count emitter) 0)
+    (dolist (instruction (machine-instructions machine))
+      (%translate-handler emitter instruction))
+    (%reset-frame emitter)
+    (emit-named emitter :label "?LABEL" "op_invalid")
+    (lower-effect emitter (if (%find-routine machine "INVALID-INSTRUCTION")
+                              '(call invalid-instruction)
+                              '(system-call 60 (constant w64 127))))
+    (dolist (entry (machine-entries machine))
+      (%translate-entry emitter entry))
+    (setf (emitter-lines emitter) '())
+    (loop for (instruction lines holes) in (%lower-native-bodies emitter machine)
+          collect (let ((program (remove nil (mapcar #'parse-assembly-line lines))))
+                    (multiple-value-bind (octets relocations) (assemble-native instruction-set program)
+                      (let ((jumps '()) (linked '()))
+                        (dolist (relocation relocations)
+                          (destructuring-bind (position label end) relocation
+                            (if (string= label "hole_jump")
+                                (push (list position end) jumps)
+                                (push (list 1 position
+                                            (or (cdr (assoc label linkage :test #'string=))
+                                                (error "~A, in the native code of ~A, is not in the linkage table: ~S."
+                                                       label (instruction-name instruction) label))
+                                            end)
+                                      linked))))
+                        (list :name (string-downcase (symbol-name (instruction-name instruction)))
+                              :opcode (instruction-opcode instruction)
+                              :length (instruction-length instruction)
+                              :octets octets
+                              :holes (loop for (value . hole) in holes
+                                           nconc (let ((positions (%octets-position octets value)))
+                                                   (when (null positions)
+                                                     (error "A hole of ~A is not in its native code." (instruction-name instruction)))
+                                                   (mapcar (lambda (position)
+                                                             (list (if (eq hole :position) :position (string-downcase (symbol-name hole)))
+                                                                   position))
+                                                           positions)))
+                              :jumps (nreverse jumps)
+                              :relocations (nreverse linked))))))))

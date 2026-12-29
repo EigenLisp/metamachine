@@ -356,9 +356,26 @@ within reach."
                                 (routine helper () :action (return (constant w64 0)))
                                 (rule halt () :image ((opcode 0)) :action (system-call 60 (constant w64 0)))")))
          (source (generate-kernel machine (x86-64-target))))
-    (check "the linkage table lists the routines but START, then the data"
-           (equal (kernel-linkage machine) '((:routine "helper") (:data "cell"))))
+    (check "the linkage table lists the routines but START, the table of dispatch, then the data"
+           (equal (kernel-linkage machine)
+                  '((:routine "helper") (:table "dispatch-table") (:data "cell") (:data "links"))))
     (check "the kernel holds the addresses of the linkage table"
            (and (search "data_links:" source) (search ".quad routine_helper" source)
                 (search ".quad data_cell" source)))))
 (register-test 'test-native-calls-and-linkage)
+
+(defun test-native-templates ()
+  "The native code of each instruction is encoded with holes for its operands,
+and NEXT continues with the native code that follows."
+  (let* ((templates (native-templates (toy-machine) (x86-64-target) (x86-64-instruction-set)))
+         (push-constant (find "push-constant" templates :key (lambda (template) (getf template :name))
+                              :test #'string=)))
+    (check "every instruction has native code"
+           (= (length templates) (length (machine-instructions (toy-machine)))))
+    (check "an operand is a hole of 64 bits in the native code"
+           (let ((hole (first (getf push-constant :holes))))
+             (and (string= (first hole) "k")
+                  (<= (+ (second hole) 8) (length (getf push-constant :octets))))))
+    (check "the native code does not dispatch"
+           (null (getf push-constant :relocations)))))
+(register-test 'test-native-templates)

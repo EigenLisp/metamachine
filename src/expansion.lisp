@@ -19,6 +19,9 @@
 constant field, or (parameter width nil) for an operand.")
    (action :initarg :action :reader instruction-action
            :documentation "The semantic expression of the instruction.")
+   (native-action :initarg :native-action :initform nil :reader instruction-native-action
+                  :documentation "The semantic expression of the instruction in native
+code, or NIL when its action serves.")
    (length :initarg :length :reader instruction-length
            :documentation "The length of the encoding, in bytes."))
   (:documentation "One instruction of an expanded machine: a rule with every affix
@@ -54,6 +57,15 @@ instruction."))
                  :documentation "The instructions, in order of opcode.")
    (routines :initarg :routines :reader machine-routines
              :documentation "The routines of the machine.")
+   (entries :initarg :entries :initform '() :reader machine-entries
+            :documentation "The entries of the machine: routines without a frame
+of their own, which share the frame of the interpreter, and which native code
+calls.")
+   (native :initarg :native :initform '() :reader machine-native
+           :documentation "The property list of the form NATIVE of the description:
+:PROGRAM-COUNTER, the expression that stands for the program counter in
+native code, and :REWRITE, a list of (pattern replacement) applied to the
+expressions of actions in native code.")
    (data :initarg :data :reader machine-data
          :documentation "A list of (name kind value) for each item of static data:
 (name :bytes string) or (name :reserve size)."))
@@ -165,10 +177,10 @@ check that every parameter is encoded once."
 (defun %expand-rule (form types affixes fields)
   "Expand the rule FORM into one instruction for each combination of the values
 of its affixes."
-  (destructuring-bind (name parameters &key for syntax image action) (rest form)
+  (destructuring-bind (name parameters &key for syntax image action native) (rest form)
     (loop for bindings in (affix-combinations for affixes form)
           collect (let* ((substituted (substitute-affixes
-                                       (list name parameters syntax image action)
+                                       (list name parameters syntax image action native)
                                        bindings))
                          (entries (%expand-image (fourth substituted)
                                                  (second substituted)
@@ -181,6 +193,7 @@ of its affixes."
                                                (mapcar #'first (second substituted)))
                                    :image entries
                                    :action (fifth substituted)
+                                   :native-action (sixth substituted)
                                    :length (/ (reduce #'+ entries :key #'second) 8))))))
 
 (defun %check-alternatives (forms names)
@@ -243,6 +256,14 @@ consistent: affixes over finite domains, acyclic alternatives, distinct opcodes.
                                                       :parameters (third form)
                                                       :action (getf (cdddr form) :action)))
                                      (%forms-of-kind description :routine))
+                   :entries (mapcar (lambda (form)
+                                      (make-instance 'routine
+                                                     :name (second form)
+                                                     :parameters '()
+                                                     :action (getf (cddr form) :action)))
+                                    (%forms-of-kind description :entry))
+                   :native (loop for form in (%forms-of-kind description :native)
+                                 append (rest form))
                    :data (mapcar #'rest (%forms-of-kind description :data)))))
 
 (defun find-instruction (machine name)
