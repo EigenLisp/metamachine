@@ -36,6 +36,13 @@
    #:decode-instruction
    #:assemble
    #:disassemble-bytes
+   ;; Native code
+   #:instruction-set
+   #:expand-instruction-set
+   #:read-instruction-set
+   #:encode-native
+   #:assemble-native
+   #:parse-assembly-line
    ;; Generation
    #:target
    #:expand-target

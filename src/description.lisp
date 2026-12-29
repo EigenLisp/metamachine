@@ -79,7 +79,8 @@ syntax, into the package EIGL-DESCRIPTION. Return the list of forms."
   "Make a DESCRIPTION from FORMS, whose first element must be a header of the
 form (DESCRIPTION name :kind kind :word-size bits ...). A description of kind
 :LAYER holds forms that are added to a machine, such as the routines of its
-host operating system."
+host operating system. A description of kind :INSTRUCTION-SET gives the
+registers and the encodings of the instructions of a native instruction set."
   (let ((header (first forms)))
     (unless (and (consp header) (eq (form-kind header) :description)
                  (symbolp (second header)))
@@ -88,8 +89,8 @@ host operating system."
                                                  (byte-order :little)
                          &allow-other-keys)
         (rest header)
-      (unless (member kind '(:machine :target :layer))
-        (%fail header "The kind of a description must be :MACHINE, :TARGET or :LAYER."))
+      (unless (member kind '(:machine :target :layer :instruction-set))
+        (%fail header "The kind of a description must be :MACHINE, :TARGET, :LAYER or :INSTRUCTION-SET."))
       (unless (member word-size '(32 64))
         (%fail header "The word size must be 32 or 64."))
       (make-instance 'description

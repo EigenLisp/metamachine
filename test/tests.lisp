@@ -172,3 +172,169 @@ environment variable EIGL_WINE, or wine."
               (check "the Windows kernel passes six arguments and keeps its temporaries"
                      (= status 25)))))))
 (register-test 'test-windows-kernel)
+
+;;; The encoder of native instructions
+
+(defun x86-64-instruction-set ()
+  "Return the expanded instruction set of x86-64."
+  (read-instruction-set (resource "targets/x86-64.description")))
+
+(defun %object-text (object)
+  "The octets of the section .text of the object file OBJECT, as objcopy writes
+them."
+  (uiop:with-temporary-file (:pathname binary)
+    (uiop:run-program (list "objcopy" "-O" "binary" "--only-section=.text"
+                            (namestring object) (namestring binary)))
+    (with-open-file (in binary :element-type '(unsigned-byte 8))
+      (let ((octets (make-array (file-length in) :element-type '(unsigned-byte 8))))
+        (read-sequence octets in)
+        octets))))
+
+(defun %gnu-text (source &optional (assembler "as"))
+  "The octets of the section .text that ASSEMBLER makes of the assembly
+SOURCE, a string."
+  (uiop:with-temporary-file (:pathname input :type "s" :stream stream :direction :output)
+    (write-string source stream)
+    (close stream)
+    (uiop:with-temporary-file (:pathname object :type "o")
+      (uiop:run-program (list assembler "-o" (namestring object) (namestring input)) :error-output :string)
+      (%object-text object))))
+
+(defun %same-text-p (ours theirs relocations)
+  "True when the octets OURS agree with THEIRS outside the fields of the
+RELOCATIONS, and THEIRS only add NOPs, #x90, that align the end of the
+section."
+  (let ((masked (make-hash-table)))
+    (dolist (relocation relocations)
+      (loop for index from (first relocation) below (+ 4 (first relocation))
+            do (setf (gethash index masked) t)))
+    (and (<= (length ours) (length theirs))
+         (loop for index from (length ours) below (length theirs)
+               always (= (aref theirs index) #x90))
+         (loop for index below (length ours)
+               always (or (gethash index masked) (= (aref ours index) (aref theirs index)))))))
+
+(defun %kernel-text-agrees-p (source assembler)
+  "True when the encoder assembles the section .text of the kernel SOURCE, a
+string, to the octets that ASSEMBLER makes of it."
+  (let ((program '()))
+    (with-input-from-string (stream source)
+      (loop for line = (read-line stream nil)
+            while line
+            until (or (search ".section" line) (search ".data" line))
+            do (let ((text (string-trim '(#\Space #\Tab) line)))
+                 (unless (and (plusp (length text)) (char= (char text 0) #\.) (not (find #\: text)))
+                   (let ((item (parse-assembly-line line)))
+                     (when item (push item program)))))))
+    (multiple-value-bind (octets relocations) (assemble-native (x86-64-instruction-set) (nreverse program))
+      (%same-text-p octets (%gnu-text source assembler) relocations))))
+
+(defun test-native-kernel-text ()
+  "The encoder assembles the kernels of x86-64 Linux, and of x86-64 Windows
+when the MinGW-w64 binutils are present, as the GNU assembler does."
+  (let ((machine (expand-machine (read-description (resource "test/host.description")))))
+    (check "the kernel of x86-64 Linux"
+           (%kernel-text-agrees-p (generate-kernel (toy-machine) (x86-64-target)) "as"))
+    (if (%program-available-p "x86_64-w64-mingw32-as")
+        (check "the kernel of x86-64 Windows"
+               (%kernel-text-agrees-p (generate-kernel machine (x86-64-windows-target))
+                                      "x86_64-w64-mingw32-as"))
+        (format t "~&;; The MinGW-w64 binutils are absent: the Windows kernel is not compared.~%"))))
+(register-test 'test-native-kernel-text)
+
+(defparameter +sample-registers+
+  '((:r64 "rax" "rcx" "rdx" "rbx" "rsp" "rbp" "rsi" "rdi" "r8" "r9" "r10" "r11" "r12" "r13" "r14" "r15")
+    (:r32 "eax" "ecx" "esp" "ebp" "esi" "edi" "r8d" "r12d" "r13d" "r15d")
+    (:r16 "ax" "cx" "sp" "bp" "si" "r8w" "r12w" "r15w")
+    (:r8 "al" "cl" "dl" "bl" "spl" "bpl" "sil" "dil" "r8b" "r12b" "r13b" "r15b")
+    (:xmm "xmm0" "xmm1" "xmm4" "xmm5" "xmm7" "xmm8" "xmm12" "xmm13" "xmm15"))
+  "Registers with which each class of registers is tested.")
+
+(defun %sample-memory ()
+  "Operands in memory with which the class M is tested: every base with
+displacements of each size, indexed forms, and a label relative to RIP."
+  (append (loop for base in (cdr (assoc :r64 +sample-registers+))
+                nconc (loop for displacement in '(0 8 -8 127 128 -129 1000000)
+                            collect (list :mem base displacement)))
+          (loop for base in '("rax" "rsp" "rbp" "r12" "r13")
+                nconc (loop for (index scale displacement) in '(("rcx" 1 0) ("r9" 2 16) ("r13" 4 -4) ("rbp" 8 1024))
+                            collect (list :mem base displacement index scale)))
+          (list (list :rip "external_data" 0))))
+
+(defun %samples (class)
+  "The operands with which CLASS is tested."
+  (case class
+    ((:r64 :r32 :r16 :r8 :xmm) (cdr (assoc class +sample-registers+)))
+    (:m (%sample-memory))
+    (:imm8 '(-128 -1 0 1 127))
+    (:imm32 '(-2147483648 -129 128 1000 2147483647))
+    (:imm64 '(0 -1 4294967296 9223372036854775807 18446744073709551615))
+    (:count '(0 2 63 255))
+    (:one '(1))
+    ((:rel8 :rel32) '((:label "near") (:label "external_code")))
+    (t (list class))))
+
+(defun %gnu-operand (operand)
+  "OPERAND written in the syntax of the GNU assembler."
+  (cond ((integerp operand) (format nil "$~D" operand))
+        ((stringp operand) (format nil "%~A" operand))
+        ((eq (first operand) :label) (second operand))
+        ((eq (first operand) :rip) (format nil "~A(%rip)" (second operand)))
+        (t (destructuring-bind (base displacement &optional index scale) (rest operand)
+             (format nil "~D(%~A~@[,%~A~]~@[,~D~])" displacement base index scale)))))
+
+(defun %gnu-instruction (mnemonic operands)
+  "The instruction MNEMONIC with OPERANDS in the syntax of the GNU assembler,
+with * before the operand of an indirect jump or call."
+  (format nil "~8T~A ~{~A~^, ~}" mnemonic
+          (mapcar (lambda (operand)
+                    (if (and (member mnemonic '("jmp" "call") :test #'string=)
+                             (not (and (consp operand) (eq (first operand) :label))))
+                        (concatenate 'string "*" (%gnu-operand operand))
+                        (%gnu-operand operand)))
+                  operands)))
+
+(defun %product (lists)
+  "Every list of one element from each of LISTS."
+  (if (null lists)
+      (list '())
+      (loop for element in (first lists)
+            nconc (mapcar (lambda (rest) (cons element rest)) (%product (rest lists))))))
+
+(defun test-native-encodings ()
+  "Every encoding of x86-64 agrees with the GNU assembler on operands of every
+class, and a jump takes a displacement of 8 bits only when its label is
+within reach."
+  (let* ((set (x86-64-instruction-set))
+         (program (list "near"))
+         (lines (list "near:")))
+    (maphash (lambda (mnemonic encodings)
+               (dolist (encoding encodings)
+                 (dolist (operands (%product (mapcar #'%samples (eigl-metamachine::encoding-classes encoding))))
+                   (push (cons mnemonic operands) program)
+                   (push (%gnu-instruction mnemonic operands) lines))))
+             (eigl-metamachine::instruction-set-encodings set))
+    ;; A jump over a block too long for 8 bits, and one over a short block.
+    (dolist (item '(("jmp" (:label "far")) ("jz" (:label "short"))))
+      (push item program)
+      (push (%gnu-instruction (first item) (rest item)) lines))
+    (push "short" program)
+    (push "short:" lines)
+    (dotimes (index 20)
+      (push (list "movabsq" index "rax") program)
+      (push (%gnu-instruction "movabsq" (list index "rax")) lines))
+    (push "far" program)
+    (push "far:" lines)
+    (multiple-value-bind (octets relocations) (assemble-native set (reverse program))
+      (check (format nil "~D instructions agree with the GNU assembler" (count-if #'consp program))
+             (%same-text-p octets
+                           (%gnu-text (format nil "~8T.text~%~{~A~%~}" (reverse lines)))
+                           relocations)))
+    (check "a jump within reach is short"
+           (equalp (assemble-native set '(("jmp" (:label "here")) "here")) #(#xEB 0)))
+    (check "a jump to an undefined label is long, with a relocation"
+           (multiple-value-bind (octets relocations) (assemble-native set '(("jmp" (:label "away"))))
+             (and (equalp octets #(#xE9 0 0 0 0)) (equal relocations '((1 "away" 5))))))
+    (check-error "an operand no encoding admits is refused"
+                 (lambda () (assemble-native set '(("movq" 1 2)))))))
+(register-test 'test-native-encodings)

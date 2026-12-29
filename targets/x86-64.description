@@ -1,0 +1,185 @@
+;;;; x86-64.description
+;;;; The instruction set of x86-64: its registers and the encodings of the
+;;;; instructions that the kernels and the native backend use, in the syntax of
+;;;; the GNU assembler (AT&T), from which the Metamachine generates an encoder.
+;;;;
+;;;; Copyright (c) 2026 The EigenLisp Contributors. MIT License.
+
+(description x86-64
+  :kind :instruction-set
+  :word-size 64
+  :byte-order :little)
+
+;;; Registers: the number of each, which an encoding places in ModRM, in SIB
+;;; or in the low bits of an opcode, with a bit of REX for the numbers 8 to 15,
+;;; and the names of its parts. The parts of 8 bits of RSP, RBP, RSI and RDI
+;;; are addressed only with a prefix REX.
+
+(register rax 0 :r32 eax :r16 ax :r8 al)
+(register rcx 1 :r32 ecx :r16 cx :r8 cl)
+(register rdx 2 :r32 edx :r16 dx :r8 dl)
+(register rbx 3 :r32 ebx :r16 bx :r8 bl)
+(register rsp 4 :r32 esp :r16 sp :r8 spl)
+(register rbp 5 :r32 ebp :r16 bp :r8 bpl)
+(register rsi 6 :r32 esi :r16 si :r8 sil)
+(register rdi 7 :r32 edi :r16 di :r8 dil)
+(register r8 8 :r32 r8d :r16 r8w :r8 r8b)
+(register r9 9 :r32 r9d :r16 r9w :r8 r9b)
+(register r10 10 :r32 r10d :r16 r10w :r8 r10b)
+(register r11 11 :r32 r11d :r16 r11w :r8 r11b)
+(register r12 12 :r32 r12d :r16 r12w :r8 r12b)
+(register r13 13 :r32 r13d :r16 r13w :r8 r13b)
+(register r14 14 :r32 r14d :r16 r14w :r8 r14b)
+(register r15 15 :r32 r15d :r16 r15w :r8 r15b)
+(register xmm0 0 :class xmm) (register xmm1 1 :class xmm) (register xmm2 2 :class xmm)
+(register xmm3 3 :class xmm) (register xmm4 4 :class xmm) (register xmm5 5 :class xmm)
+(register xmm6 6 :class xmm) (register xmm7 7 :class xmm) (register xmm8 8 :class xmm)
+(register xmm9 9 :class xmm) (register xmm10 10 :class xmm) (register xmm11 11 :class xmm)
+(register xmm12 12 :class xmm) (register xmm13 13 :class xmm) (register xmm14 14 :class xmm)
+(register xmm15 15 :class xmm)
+
+;;; Encodings. Each gives a mnemonic, the classes of its operands in the order
+;;; of the syntax, and the elements of its image. An element refers to an
+;;; operand by its position in that order, from 0: (rex :w 1 :reg 0 :rm 1) is
+;;; a prefix REX with W set and the high bits of the numbers of operand 0, in
+;;; the field reg of ModRM, and of operand 1, in its field r/m, emitted only
+;;; when W or one of those bits is set or an operand is SPL, BPL, SIL or DIL;
+;;; (modrm :reg 0 :rm 1) is that ModRM, with its SIB and displacement when
+;;; operand 1 is in memory; (modrm :extension 4 :rm 1) places 4 in the field
+;;; reg; (opcode+register octet i) adds the low bits of the number of operand
+;;; i to the octet; and (immediate bits i) and (relative bits i) are operand
+;;; i, an immediate, or the displacement from the end of the instruction to
+;;; a label, in BITS bits.
+;;;
+;;; The first encoding whose classes admit the operands is used, so a shorter
+;;; form precedes a longer one. The classes are r64, r32, r16 and r8,
+;;; registers of those widths; xmm, a vector register; m, an operand in
+;;; memory; imm8 and imm32, signed immediates of those widths; imm64, an
+;;; immediate of 64 bits; count, an unsigned immediate of 8 bits; one, the
+;;; immediate 1; rel8 and rel32, labels reached by displacements of those
+;;; widths; and the name of a register, that register alone. A jump to a
+;;; label takes rel8 where the label is within reach.
+
+;;; Moves.
+(encoding "movq" (r64 r64) :image ((rex :w 1 :reg 0 :rm 1) #x89 (modrm :reg 0 :rm 1)))
+(encoding "movq" (m r64) :image ((rex :w 1 :reg 1 :rm 0) #x8B (modrm :reg 1 :rm 0)))
+(encoding "movq" (r64 m) :image ((rex :w 1 :reg 0 :rm 1) #x89 (modrm :reg 0 :rm 1)))
+(encoding "movq" (imm32 r64) :image ((rex :w 1 :rm 1) #xC7 (modrm :extension 0 :rm 1) (immediate 32 0)))
+(encoding "movq" (imm32 m) :image ((rex :w 1 :rm 1) #xC7 (modrm :extension 0 :rm 1) (immediate 32 0)))
+(encoding "movq" (r64 xmm) :image (#x66 (rex :w 1 :reg 1 :rm 0) #x0F #x6E (modrm :reg 1 :rm 0)))
+(encoding "movq" (xmm r64) :image (#x66 (rex :w 1 :reg 0 :rm 1) #x0F #x7E (modrm :reg 0 :rm 1)))
+(encoding "movabsq" (imm64 r64) :image ((rex :w 1 :rm 1) (opcode+register #xB8 1) (immediate 64 0)))
+(encoding "movl" (r32 r32) :image ((rex :reg 0 :rm 1) #x89 (modrm :reg 0 :rm 1)))
+(encoding "movl" (m r32) :image ((rex :reg 1 :rm 0) #x8B (modrm :reg 1 :rm 0)))
+(encoding "movl" (r32 m) :image ((rex :reg 0 :rm 1) #x89 (modrm :reg 0 :rm 1)))
+(encoding "movw" (r16 m) :image (#x66 (rex :reg 0 :rm 1) #x89 (modrm :reg 0 :rm 1)))
+(encoding "movb" (r8 m) :image ((rex :reg 0 :rm 1) #x88 (modrm :reg 0 :rm 1)))
+(encoding "movzbq" (r8 r64) :image ((rex :w 1 :reg 1 :rm 0) #x0F #xB6 (modrm :reg 1 :rm 0)))
+(encoding "movzbq" (m r64) :image ((rex :w 1 :reg 1 :rm 0) #x0F #xB6 (modrm :reg 1 :rm 0)))
+(encoding "movzbl" (r8 r32) :image ((rex :reg 1 :rm 0) #x0F #xB6 (modrm :reg 1 :rm 0)))
+(encoding "movzbl" (m r32) :image ((rex :reg 1 :rm 0) #x0F #xB6 (modrm :reg 1 :rm 0)))
+(encoding "movzwq" (m r64) :image ((rex :w 1 :reg 1 :rm 0) #x0F #xB7 (modrm :reg 1 :rm 0)))
+(encoding "movsbq" (m r64) :image ((rex :w 1 :reg 1 :rm 0) #x0F #xBE (modrm :reg 1 :rm 0)))
+(encoding "movswq" (m r64) :image ((rex :w 1 :reg 1 :rm 0) #x0F #xBF (modrm :reg 1 :rm 0)))
+(encoding "movslq" (m r64) :image ((rex :w 1 :reg 1 :rm 0) #x63 (modrm :reg 1 :rm 0)))
+(encoding "movslq" (r32 r64) :image ((rex :w 1 :reg 1 :rm 0) #x63 (modrm :reg 1 :rm 0)))
+(encoding "leaq" (m r64) :image ((rex :w 1 :reg 1 :rm 0) #x8D (modrm :reg 1 :rm 0)))
+(encoding "pushq" (r64) :image ((rex :rm 0) (opcode+register #x50 0)))
+(encoding "popq" (r64) :image ((rex :rm 0) (opcode+register #x58 0)))
+
+;;; Arithmetic and logic of 64 bits: the mnemonic, the extension of ModRM for
+;;; an immediate, and the opcodes of the forms that store into the register or
+;;; memory of ModRM, that load from it, and of the accumulator with an
+;;; immediate of 32 bits. An immediate that fits in 8 bits takes the short
+;;; form, and one of 32 bits with RAX the form of the accumulator.
+(affix arithmetic (("addq" 0 #x01 #x03 #x05) ("orq" 1 #x09 #x0B #x0D) ("andq" 4 #x21 #x23 #x25)
+                   ("subq" 5 #x29 #x2B #x2D) ("xorq" 6 #x31 #x33 #x35) ("cmpq" 7 #x39 #x3B #x3D)))
+(encoding ?mnemonic (imm8 r64)
+  :for (((?mnemonic ?extension ?store ?load ?accumulator) arithmetic))
+  :image ((rex :w 1 :rm 1) #x83 (modrm :extension ?extension :rm 1) (immediate 8 0)))
+(encoding ?mnemonic (imm32 rax)
+  :for (((?mnemonic ?extension ?store ?load ?accumulator) arithmetic))
+  :image ((rex :w 1) ?accumulator (immediate 32 0)))
+(encoding ?mnemonic (imm32 r64)
+  :for (((?mnemonic ?extension ?store ?load ?accumulator) arithmetic))
+  :image ((rex :w 1 :rm 1) #x81 (modrm :extension ?extension :rm 1) (immediate 32 0)))
+(encoding ?mnemonic (imm8 m)
+  :for (((?mnemonic ?extension ?store ?load ?accumulator) arithmetic))
+  :image ((rex :w 1 :rm 1) #x83 (modrm :extension ?extension :rm 1) (immediate 8 0)))
+(encoding ?mnemonic (imm32 m)
+  :for (((?mnemonic ?extension ?store ?load ?accumulator) arithmetic))
+  :image ((rex :w 1 :rm 1) #x81 (modrm :extension ?extension :rm 1) (immediate 32 0)))
+(encoding ?mnemonic (r64 r64)
+  :for (((?mnemonic ?extension ?store ?load ?accumulator) arithmetic))
+  :image ((rex :w 1 :reg 0 :rm 1) ?store (modrm :reg 0 :rm 1)))
+(encoding ?mnemonic (r64 m)
+  :for (((?mnemonic ?extension ?store ?load ?accumulator) arithmetic))
+  :image ((rex :w 1 :reg 0 :rm 1) ?store (modrm :reg 0 :rm 1)))
+(encoding ?mnemonic (m r64)
+  :for (((?mnemonic ?extension ?store ?load ?accumulator) arithmetic))
+  :image ((rex :w 1 :reg 1 :rm 0) ?load (modrm :reg 1 :rm 0)))
+(encoding "testq" (r64 r64) :image ((rex :w 1 :reg 0 :rm 1) #x85 (modrm :reg 0 :rm 1)))
+(encoding "xorl" (r32 r32) :image ((rex :reg 0 :rm 1) #x31 (modrm :reg 0 :rm 1)))
+(encoding "andb" (r8 r8) :image ((rex :reg 0 :rm 1) #x20 (modrm :reg 0 :rm 1)))
+(encoding "notq" (r64) :image ((rex :w 1 :rm 0) #xF7 (modrm :extension 2 :rm 0)))
+(encoding "negq" (r64) :image ((rex :w 1 :rm 0) #xF7 (modrm :extension 3 :rm 0)))
+(encoding "imulq" (r64 r64) :image ((rex :w 1 :reg 1 :rm 0) #x0F #xAF (modrm :reg 1 :rm 0)))
+(encoding "mulq" (r64) :image ((rex :w 1 :rm 0) #xF7 (modrm :extension 4 :rm 0)))
+(encoding "divq" (r64) :image ((rex :w 1 :rm 0) #xF7 (modrm :extension 6 :rm 0)))
+(encoding "idivq" (r64) :image ((rex :w 1 :rm 0) #xF7 (modrm :extension 7 :rm 0)))
+(encoding "cqto" () :image (#x48 #x99))
+
+;;; Shifts of 64 bits, by 1, by an immediate count, or by CL: the mnemonic and
+;;; the extension of ModRM.
+(affix shift (("shlq" 4) ("shrq" 5) ("sarq" 7)))
+(encoding ?mnemonic (one r64)
+  :for (((?mnemonic ?extension) shift))
+  :image ((rex :w 1 :rm 1) #xD1 (modrm :extension ?extension :rm 1)))
+(encoding ?mnemonic (count r64)
+  :for (((?mnemonic ?extension) shift))
+  :image ((rex :w 1 :rm 1) #xC1 (modrm :extension ?extension :rm 1) (immediate 8 0)))
+(encoding ?mnemonic (cl r64)
+  :for (((?mnemonic ?extension) shift))
+  :image ((rex :w 1 :rm 1) #xD3 (modrm :extension ?extension :rm 1)))
+
+;;; Conditions: the mnemonics of SETcc and Jcc for each condition, and the
+;;; opcodes of SETcc, after #x0F, of Jcc with a displacement of 8 bits, and of
+;;; Jcc with one of 32 bits, after #x0F.
+(affix condition
+  (("seto" "jo" #x90 #x70 #x80) ("setno" "jno" #x91 #x71 #x81) ("setb" "jb" #x92 #x72 #x82)
+   ("setae" "jae" #x93 #x73 #x83) ("sete" "je" #x94 #x74 #x84) ("setz" "jz" #x94 #x74 #x84)
+   ("setne" "jne" #x95 #x75 #x85) ("setnz" "jnz" #x95 #x75 #x85) ("setbe" "jbe" #x96 #x76 #x86)
+   ("seta" "ja" #x97 #x77 #x87) ("sets" "js" #x98 #x78 #x88) ("setns" "jns" #x99 #x79 #x89)
+   ("setp" "jp" #x9A #x7A #x8A) ("setnp" "jnp" #x9B #x7B #x8B) ("setl" "jl" #x9C #x7C #x8C)
+   ("setge" "jge" #x9D #x7D #x8D) ("setle" "jle" #x9E #x7E #x8E) ("setg" "jg" #x9F #x7F #x8F)))
+(encoding ?set (r8)
+  :for (((?set ?jump ?set-code ?short-code ?near-code) condition))
+  :image ((rex :rm 0) #x0F ?set-code (modrm :extension 0 :rm 0)))
+(encoding ?jump (rel8)
+  :for (((?set ?jump ?set-code ?short-code ?near-code) condition))
+  :image (?short-code (relative 8 0)))
+(encoding ?jump (rel32)
+  :for (((?set ?jump ?set-code ?short-code ?near-code) condition))
+  :image (#x0F ?near-code (relative 32 0)))
+
+;;; Control. An indirect jump or call through memory or a register is written
+;;; with * in the syntax of the GNU assembler.
+(encoding "jmp" (rel8) :image (#xEB (relative 8 0)))
+(encoding "jmp" (rel32) :image (#xE9 (relative 32 0)))
+(encoding "jmp" (m) :image ((rex :rm 0) #xFF (modrm :extension 4 :rm 0)))
+(encoding "jmp" (r64) :image ((rex :rm 0) #xFF (modrm :extension 4 :rm 0)))
+(encoding "call" (rel32) :image (#xE8 (relative 32 0)))
+(encoding "call" (m) :image ((rex :rm 0) #xFF (modrm :extension 2 :rm 0)))
+(encoding "call" (r64) :image ((rex :rm 0) #xFF (modrm :extension 2 :rm 0)))
+(encoding "ret" () :image (#xC3))
+(encoding "syscall" () :image (#x0F #x05))
+
+;;; Floating point: scalar doubles in the vector registers, with the mnemonic
+;;; and the opcode after #xF2 #x0F.
+(affix scalar-double (("addsd" #x58) ("subsd" #x5C) ("mulsd" #x59) ("divsd" #x5E) ("sqrtsd" #x51)))
+(encoding ?mnemonic (xmm xmm)
+  :for (((?mnemonic ?code) scalar-double))
+  :image (#xF2 (rex :reg 1 :rm 0) #x0F ?code (modrm :reg 1 :rm 0)))
+(encoding "ucomisd" (xmm xmm) :image (#x66 (rex :reg 1 :rm 0) #x0F #x2E (modrm :reg 1 :rm 0)))
+(encoding "cvtsi2sdq" (r64 xmm) :image (#xF2 (rex :w 1 :reg 1 :rm 0) #x0F #x2A (modrm :reg 1 :rm 0)))
+(encoding "cvttsd2siq" (xmm r64) :image (#xF2 (rex :w 1 :reg 1 :rm 0) #x0F #x2C (modrm :reg 1 :rm 0)))
