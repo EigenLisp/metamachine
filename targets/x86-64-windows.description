@@ -51,19 +51,18 @@
 (template :label :emit ((:label ?label)))
 (template :jump :emit (("jmp" ?label)))
 (template :branch-zero :emit (("testq" ?value ?value) ("jz" ?label)))
-(template :move :emit (("movq" ?source "%rax") ("movq" "%rax" ?destination)))
+(template :move :emit (("movq" ?source ?destination)))
+(template :move-memory :emit (("movq" ?source "%rax") ("movq" "%rax" ?destination)))
 (template :load-constant :emit (("movabsq" ("$" ?n) ?result)))
 (template :address :emit (("leaq" (?label "(%rip)") ?result)))
 (template :local :emit (((- (* 8 (+ ?n 1))) "(%rbp)")))
 (template :argument :emit (((+ 16 (* 8 ?n)) "(%rbp)")))
+;;; A routine saves no temporaries: each call saves the temporaries that are
+;;; live across it.
 (template :prologue
-  :emit (("pushq" "%rbp") ("movq" "%rsp" "%rbp") ("subq" ("$" ?frame) "%rsp")
-         ("pushq" "%rsi") ("pushq" "%rdi") ("pushq" "%r8") ("pushq" "%r9")
-         ("pushq" "%r10") ("pushq" "%r11")))
+  :emit (("pushq" "%rbp") ("movq" "%rsp" "%rbp") ("subq" ("$" ?frame) "%rsp")))
 (template :epilogue
-  :emit (("popq" "%r11") ("popq" "%r10") ("popq" "%r9") ("popq" "%r8")
-         ("popq" "%rdi") ("popq" "%rsi")
-         ("movq" "%rbp" "%rsp") ("popq" "%rbp") ("ret")))
+  :emit (("movq" "%rbp" "%rsp") ("popq" "%rbp") ("ret")))
 (template :entry-frame :emit (("movq" "%rsp" "%rbp") ("subq" ("$" ?frame) "%rsp")))
 ;;; Windows passes nothing on the stack at entry; the word has no use there.
 (template :entry-stack :emit (("movq" "%rbp" ?result)))
@@ -161,6 +160,14 @@
 (template (mul-overflow-p w64 ?a ?b) :result ?a
   :emit (("imulq" ?b ?a) ("seto" "%al") ("movzbq" "%al" ?a)))
 
+(template (load w64 (add w64 ?a (constant w64 ?k))) :where ((?k :imm32))
+  :emit (("movq" (?k "(" ?a ")") ?result)))
+(template (load w64 (sub w64 ?a (constant w64 ?k))) :where ((?k :imm32))
+  :emit (("movq" ((- ?k) "(" ?a ")") ?result)))
+(template (store w64 (add w64 ?a (constant w64 ?k)) ?v) :where ((?k :imm32))
+  :emit (("movq" ?v (?k "(" ?a ")"))))
+(template (store w64 (sub w64 ?a (constant w64 ?k)) ?v) :where ((?k :imm32))
+  :emit (("movq" ?v ((- ?k) "(" ?a ")"))))
 (template (load w64 ?a) :result ?a :emit (("movq" ("(" ?a ")") ?a)))
 (template (load w32 ?a) :result ?a :emit (("movl" ("(" ?a ")") (:low32 ?a))))
 (template (load w16 ?a) :result ?a :emit (("movzwq" ("(" ?a ")") ?a)))
