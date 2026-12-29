@@ -38,7 +38,10 @@ substituted."))
    (parameters :initarg :parameters :reader routine-parameters
                :documentation "A list of (name mode) for each argument.")
    (action :initarg :action :reader routine-action
-           :documentation "The semantic expression of the routine."))
+           :documentation "The semantic expression of the routine.")
+   (inline :initarg :inline :initform nil :reader routine-inline
+           :documentation "True when calls of the routine are expanded in place
+where its form permits (see LOWER-INLINE-CALL)."))
   (:documentation "A routine of a machine: a part of the kernel that is not an
 instruction."))
 
@@ -254,7 +257,8 @@ consistent: affixes over finite domains, acyclic alternatives, distinct opcodes.
                                        (make-instance 'routine
                                                       :name (second form)
                                                       :parameters (third form)
-                                                      :action (getf (cdddr form) :action)))
+                                                      :action (getf (cdddr form) :action)
+                                                      :inline (getf (cdddr form) :inline)))
                                      (%forms-of-kind description :routine))
                    :entries (mapcar (lambda (form)
                                       (make-instance 'routine
