@@ -430,7 +430,8 @@ new temporary that holds it. The caller frees the temporary."
            (let ((register (allocate-temporary emitter)))
              (emit-named emitter :entry-stack "?RESULT" register)
              register))
-          ((equal head "CALL") (lower-call emitter expression))
+          ((equal head "CALL") (or (lower-inline-call emitter expression :value)
+                                   (lower-call emitter expression)))
           ((equal head "TRAP") (lower-call emitter (cons 'call (rest expression))))
           ((equal head "SYSTEM-CALL") (lower-system-call emitter expression))
           ((equal head "SYSTEM-CALL-BLOCK") (lower-system-call-block emitter expression))
@@ -520,6 +521,104 @@ as they are, without being computed into temporaries."
   (cond ((null tree) nil)
         ((atom tree) (list tree))
         (t (append (%flatten (car tree)) (%flatten (cdr tree))))))
+
+;;; Inline routines
+
+(defvar *inlining* '()
+  "The names of the routines being expanded in place, innermost first, so that a
+routine that calls itself is not expanded without end.")
+
+(defun %inline-routine (emitter name)
+  "The routine of the machine of EMITTER named NAME when it is inline and is
+not already being expanded, or NIL."
+  (let ((routine (find (string name) (machine-routines (emitter-machine emitter))
+                       :key (lambda (routine) (symbol-name (routine-name routine)))
+                       :test #'string-equal)))
+    (and routine
+         (routine-inline routine)
+         (not (member (symbol-name (routine-name routine)) *inlining* :test #'string=))
+         routine)))
+
+(defun %occurrences (name tree)
+  "The number of occurrences in TREE of symbols named NAME."
+  (cond ((symbolp tree) (if (and tree (string-equal (symbol-name tree) name)) 1 0))
+        ((consp tree) (+ (%occurrences name (car tree)) (%occurrences name (cdr tree))))
+        (t 0)))
+
+(defun %replace-symbols (tree alist)
+  "TREE with each symbol whose name is a key of ALIST, a string, replaced by
+the value of that key."
+  (cond ((and (symbolp tree) tree)
+         (let ((entry (assoc (symbol-name tree) alist :test #'string-equal)))
+           (if entry (cdr entry) tree)))
+        ((consp tree) (cons (%replace-symbols (car tree) alist)
+                            (%replace-symbols (cdr tree) alist)))
+        (t tree)))
+
+(defun %contains-return-p (tree)
+  "True when TREE contains a (return ...) form."
+  (and (consp tree)
+       (or (equal (%head tree) "RETURN")
+           (some #'%contains-return-p tree))))
+
+(defun %strip-final-return (form)
+  "FORM, the action of a routine, without its final (return value), as an
+effect: the value, when it is not a constant, is kept as an effect. Returns
+the form and true, or NIL and false when a return occurs elsewhere."
+  (let ((head (%head form)))
+    (cond ((equal head "RETURN")
+           (let ((value (second form)))
+             (values (if (or (null value) (equal (%head value) "CONSTANT")) '(seq) value) t)))
+          ((member head '("SEQ" "LET") :test #'equal)
+           (let* ((prefix (if (equal head "LET") 2 1))
+                  (body (nthcdr prefix form)))
+             (if (or (null body) (some #'%contains-return-p (butlast body)))
+                 (values nil nil)
+                 (multiple-value-bind (last ok) (%strip-final-return (car (last body)))
+                   (if ok
+                       (values (append (subseq form 0 prefix) (butlast body) (list last)) t)
+                       (values nil nil))))))
+          ((%contains-return-p form) (values nil nil))
+          (t (values form t)))))
+
+(defun lower-inline-call (emitter expression mode)
+  "Expand (call routine argument ...) in place when ROUTINE is inline. With
+MODE :VALUE, the action of the routine must be (return value), and each
+parameter occur in it at most once or receive a symbol or a constant; the
+arguments are then substituted into the value, and the operand of a new
+temporary holding it is returned. With MODE :EFFECT, the routine's only return
+must be its last form; the arguments are bound to fresh locals, and the action
+is performed for its effect, returning T. Returns NIL, emitting nothing, when
+the call cannot be expanded."
+  (let* ((routine (%inline-routine emitter (second expression)))
+         (action (and routine (routine-action routine)))
+         (parameters (and routine (mapcar (lambda (parameter) (symbol-name (first parameter)))
+                                          (routine-parameters routine))))
+         (arguments (cddr expression)))
+    (when (and routine (= (length parameters) (length arguments)))
+      (let ((*inlining* (cons (symbol-name (routine-name routine)) *inlining*)))
+        (ecase mode
+          (:value
+           (when (and (equal (%head action) "RETURN")
+                      (second action)
+                      (every (lambda (name argument)
+                               (or (<= (%occurrences name (second action)) 1)
+                                   (atom argument)
+                                   (equal (%head argument) "CONSTANT")))
+                             parameters arguments))
+             (lower-value emitter
+                          (%replace-symbols (second action) (mapcar #'cons parameters arguments)))))
+          (:effect
+           (multiple-value-bind (body ok) (%strip-final-return action)
+             (when ok
+               (let* ((fresh (mapcar (lambda (name) (make-symbol (format nil "~A/~A" (new-label) name)))
+                                     parameters))
+                      (renamed (%replace-symbols body (mapcar #'cons parameters fresh))))
+                 (lower-effect emitter
+                               (if parameters
+                                   (list 'let (mapcar #'list fresh arguments) renamed)
+                                   renamed))
+                 t)))))))))
 
 (defun lower-call (emitter expression)
   "Emit a call of the routine named by (call routine argument ...) and return a
@@ -771,6 +870,7 @@ and return DESTINATION. Otherwise emit nothing and return NIL."
        (emit-named emitter :dispatch))
       ((member head '("STORE") :test #'equal)
        (lower-by-template emitter expression))
+      ((and (equal head "CALL") (lower-inline-call emitter expression :effect)))
       (t
        (let ((register (lower-value emitter expression)))
          (when register (free-temporary emitter register)))))))

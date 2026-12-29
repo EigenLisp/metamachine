@@ -116,6 +116,22 @@ with status 7.")
            (find-if (lambda (line) (search "%rbx" line)) lines))))
 (register-test 'test-lowering)
 
+(defun test-inline-routines ()
+  "Calls of inline routines are expanded in place where their form permits."
+  (let ((target (x86-64-target))
+        (machine (toy-machine)))
+    (flet ((calls-p (expression routine)
+             (find-if (lambda (line) (and (search "call" line)
+                                          (search (format nil "routine_~A" routine) line)))
+                      (lower-expression target machine expression))))
+      (check "an inline routine used as a value is expanded"
+             (not (calls-p '(set acc (call twice acc)) "twice")))
+      (check "an inline routine used as an effect is expanded"
+             (not (calls-p '(call bump (constant w64 3)) "bump")))
+      (check "a parameter used twice, given an expression, keeps the call"
+             (calls-p '(set acc (call twice (add w64 acc (constant w64 1)))) "twice")))))
+(register-test 'test-inline-routines)
+
 (defun test-kernel ()
   "The generated kernel assembles, links and runs the test program."
   (let* ((machine (toy-machine))

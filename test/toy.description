@@ -72,6 +72,17 @@
        (set pc (address program))
        (dispatch)))
 
+;;; Inline routines, for the tests of expansion in place: one used as a value,
+;;; and one used as an effect.
+(routine twice ((x w64))
+  :inline t
+  :action (return (add w64 x x)))
+
+(routine bump ((n w64))
+  :inline t
+  :action (seq (set acc (add w64 acc n))
+               (return (constant w64 0))))
+
 (routine print-decimal ((value w64))
   :action
   (let ((end (add w64 (address digits) (constant w64 32)))
