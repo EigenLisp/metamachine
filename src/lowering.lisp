@@ -341,6 +341,7 @@ new temporary that holds it. The caller frees the temporary."
           ((equal head "SYSTEM-CALL") (lower-system-call emitter expression))
           ((equal head "SYSTEM-CALL-BLOCK") (lower-system-call-block emitter expression))
           ((equal head "HOST-CALL") (lower-host-call emitter expression))
+          ((equal head "CALL-ADDRESS") (lower-call-address emitter expression))
           ((equal head "POP")
            (let* ((stack (second expression))
                   (register (lower-value emitter (list 'load 'w64 stack))))
@@ -419,6 +420,22 @@ are saved around the call, since the routine may change any scratch register."
     (dolist (register (reverse saved))
       (emit-named emitter :restore "?VALUE" register))
     (mapc (lambda (temporary) (free-temporary emitter temporary)) temporaries)
+    (move-to-temporary emitter (register-operand (convention (emitter-target emitter) :result)))))
+
+(defun lower-call-address (emitter expression)
+  "Emit a call of the native code at the address that (call-address address)
+computes, which follows the convention of a routine without arguments: it
+may change any scratch register, uses the storage of the machine as routines
+do, and returns its result in the register of results. Return a new temporary
+holding the result. Temporaries in use are saved around the call."
+  (let* ((address (lower-value emitter (second expression)))
+         (saved (remove address (reverse (emitter-live emitter)) :test #'equal)))
+    (dolist (register saved)
+      (emit-named emitter :save "?VALUE" register))
+    (emit-named emitter :call-address "?ADDRESS" address)
+    (dolist (register (reverse saved))
+      (emit-named emitter :restore "?VALUE" register))
+    (free-temporary emitter address)
     (move-to-temporary emitter (register-operand (convention (emitter-target emitter) :result)))))
 
 (defun lower-system-call (emitter expression)

@@ -69,6 +69,7 @@
 (template :entry-stack :emit (("movq" "%rbp" ?result)))
 (template :push-argument :emit (("pushq" ?value)))
 (template :call :emit (("call" ?routine)))
+(template :call-address :emit (("call" ("*" ?address))))
 (template :drop-arguments :emit (("addq" ("$" (* 8 ?n)) "%rsp")))
 (template :save :emit (("pushq" ?value)))
 (template :restore :emit (("popq" ?value)))

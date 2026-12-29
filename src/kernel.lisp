@@ -56,8 +56,23 @@ first, so that the prologue can reserve the slots its locals need."
       (emit-named emitter :prologue "?FRAME" (* 8 (emitter-slot-count emitter)))
       (setf (emitter-lines emitter) (append body (emitter-lines emitter))))))
 
+(defun kernel-linkage (machine)
+  "The entries of the linkage table of the kernel of MACHINE, in order: a list
+of (:routine name) for each routine but START, then (:data name) for each item
+of static data other than the linkage table itself, with the names as
+lowercase strings. An item of data of the kind :LINKAGE holds the address of
+each entry, one word each, so that code made while the kernel runs can reach
+the routines and data of the kernel."
+  (append (loop for routine in (machine-routines machine)
+                unless (string-equal (routine-name routine) "START")
+                  collect (list :routine (string-downcase (string (routine-name routine)))))
+          (loop for (name kind) in (machine-data machine)
+                unless (eq kind :linkage)
+                  collect (list :data (string-downcase (string name))))))
+
 (defun %data-lines (machine)
-  "Return the lines of assembler that define the static data of MACHINE."
+  "Return the lines of assembler that define the static data of MACHINE. An item
+of the kind :LINKAGE holds the linkage table (see KERNEL-LINKAGE)."
   (let ((lines '()))
     (flet ((add (control &rest arguments)
              (push (apply #'format nil control arguments) lines)))
@@ -68,6 +83,14 @@ first, so that the prologue can reserve the slots its locals need."
             (add "~8T.balign 8")
             (add "~A:" (mangle "data_" name))
             (add "~8T.byte ~{~D~^, ~}" (map 'list #'char-code value)))))
+      (dolist (item (machine-data machine))
+        (destructuring-bind (name kind value) item
+          (declare (ignore value))
+          (when (eq kind :linkage)
+            (add "~8T.balign 8")
+            (add "~A:" (mangle "data_" name))
+            (loop for (entry-kind entry-name) in (kernel-linkage machine)
+                  do (add "~8T.quad ~A" (mangle (if (eq entry-kind :routine) "routine_" "data_") entry-name))))))
       (add "~8T.bss")
       (dolist (item (machine-data machine))
         (destructuring-bind (name kind value) item
