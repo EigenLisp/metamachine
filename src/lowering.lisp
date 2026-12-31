@@ -107,7 +107,15 @@ for native code (see TRANSLATE-NATIVE).")
 instruction being translated for native code.")
    (holes :initform '() :accessor emitter-holes
           :documentation "An alist from the sentinel values loaded in native code
-to the holes they stand for: the name of an operand, or :POSITION."))
+to the holes they stand for: the name of an operand, or :POSITION.")
+   (placements :initarg :placements :initform '() :reader emitter-placements
+               :documentation "An alist from the names of values (strings) to the
+operands, registers or slots, in which an allocator has placed them (see
+LOWER-PLACED).")
+   (used :initform '() :accessor emitter-used
+         :documentation "The scratch registers allocated so far, each once.")
+   (calls :initform nil :accessor emitter-calls
+          :documentation "True once a template of a call has been emitted."))
   (:documentation "The state of the translation of the semantic expressions of a
 machine into the assembly language of a target."))
 
@@ -125,9 +133,11 @@ machine into the assembly language of a target."))
     (loop for character across (string-downcase (string name))
           do (write-char (if (alphanumericp character) character #\_) stream))))
 
-(defun make-emitter (target machine)
+(defun make-emitter (target machine &key (scratch (convention target :scratch)) placements)
   "Return an EMITTER for MACHINE on TARGET, with the storage of MACHINE assigned
-to the storage registers of TARGET in order."
+to the storage registers of TARGET in order. SCRATCH names the registers that
+the emitter may allocate as temporaries, by default the convention :SCRATCH of
+TARGET. PLACEMENTS is an alist from the names of values to their operands."
   (let ((registers (convention target :storage-registers))
         (storage '()))
     (dolist (entry (machine-storage machine))
@@ -137,7 +147,8 @@ to the storage registers of TARGET in order."
             storage))
     (make-instance 'emitter
                    :target target :machine machine :storage (nreverse storage)
-                   :free (mapcar #'register-operand (convention target :scratch)))))
+                   :free (mapcar #'register-operand scratch)
+                   :placements placements)))
 
 (defun emit-line (emitter line)
   "Add LINE to the output of EMITTER."
@@ -202,12 +213,19 @@ integer, or (+ ...), (- ...) or (* ...) of literals."
          (cons "?PC" (cdr (assoc (symbol-name (first entry)) (emitter-storage emitter)
                                  :test #'string=))))))
 
+(defparameter +call-templates+
+  '(:call :call-address :system-call :system-call-block :host-call)
+  "The named templates that call code which may change any register other than
+the storage of the machine.")
+
 (defun emit-named (emitter key &rest bindings)
   "Emit the template named KEY with BINDINGS, a property list of variable names
 (strings such as \"?VALUE\") and values."
   (let ((alist (loop for (name value) on bindings by #'cddr collect (cons name value)))
         (pc (%pc-binding emitter)))
     (when pc (push pc alist))
+    (when (member key +call-templates+)
+      (setf (emitter-calls emitter) t))
     (dolist (form (getf (named-template emitter key) :emit))
       (emit-line emitter (%render-instruction emitter form alist)))))
 
@@ -239,6 +257,7 @@ both are in memory."
     (unless register
       (error "The expression needs more scratch registers than the target has."))
     (push register (emitter-live emitter))
+    (pushnew register (emitter-used emitter) :test #'string=)
     register))
 
 (defun free-temporary (emitter register)
@@ -300,6 +319,17 @@ EXPRESSION and whose constraints hold, with the bindings of the match."
   "Return the register operand of the storage NAME, or NIL."
   (and (symbolp name)
        (cdr (assoc (symbol-name name) (emitter-storage emitter) :test #'string-equal))))
+
+(defun %placed-operand (emitter name)
+  "Return the operand in which the value NAME was placed, or NIL."
+  (and (symbolp name)
+       (cdr (assoc (symbol-name name) (emitter-placements emitter) :test #'string-equal))))
+
+(defun %placed-register (emitter name)
+  "Return the register in which the value NAME was placed, or NIL when it was
+not placed or was placed in a slot."
+  (let ((operand (%placed-operand emitter name)))
+    (and operand (register-operand-p (emitter-target emitter) operand) operand)))
 
 (defun %local-operand (emitter name)
   "Return the frame operand of the local or argument NAME, or NIL."
@@ -395,7 +425,8 @@ new temporary that holds it. The caller frees the temporary."
                                     (error "The machine gives no :PROGRAM-COUNTER for native code."))))
           ((symbolp expression)
            (let ((operand (or (%storage-operand emitter expression)
-                              (%local-operand emitter expression))))
+                              (%local-operand emitter expression)
+                              (%placed-operand emitter expression))))
              (cond (operand (move-to-temporary emitter operand))
                    ((%operand-expression emitter expression)
                     (lower-value emitter (%operand-expression emitter expression)))
@@ -474,7 +505,8 @@ the template reads it. Otherwise NIL."
        (not (and result-variable (string= variable (symbol-name result-variable))))
        (not (and (emitter-native emitter) (%program-counter-p emitter value)))
        (every (lambda (binding) (%pure-p (cdr binding))) bindings)
-       (%storage-operand emitter value)))
+       (or (%storage-operand emitter value)
+           (and (null (%local-operand emitter value)) (%placed-register emitter value)))))
 
 (defun lower-by-template (emitter expression &optional preset)
   "Translate EXPRESSION by the first template whose pattern matches it, and
@@ -785,7 +817,8 @@ and return DESTINATION. Otherwise emit nothing and return NIL."
        (let* ((place (second expression))
               (destination (or (%storage-operand emitter place)
                                (%local-operand emitter place)
-                               (error "~A is not storage or a local." place)))
+                               (%placed-operand emitter place)
+                               (error "~A is not storage, a local or a placed value." place)))
               (value (third expression))
               ;; Storage copied to a place needs no temporary.
               (register (or (and (symbolp value)
@@ -881,3 +914,70 @@ of MACHINE, on TARGET. Intended for tests and inspection."
   (let ((emitter (make-emitter target machine)))
     (lower-effect emitter expression)
     (reverse (emitter-lines emitter))))
+
+(defun %register-names (target)
+  "An alist from the names of the registers of TARGET and of their parts, as
+operands (such as \"%eax\"), to the operands of the whole registers."
+  (loop for (name . properties) in (target-registers target)
+        for whole = (register-operand name)
+        collect (cons whole whole)
+        append (loop for key in '(:low32 :low16 :low8)
+                     for part = (getf properties key)
+                     when part collect (cons part whole))))
+
+(defun %registers-in (target lines)
+  "The whole registers of TARGET named in LINES, each once, in the order of the
+registers of TARGET."
+  (let ((names (%register-names target))
+        (found '()))
+    (dolist (line lines)
+      (loop with start = 0
+            for position = (position #\% line :start start)
+            while position
+            do (let* ((end (or (position-if-not #'alphanumericp line :start (1+ position))
+                               (length line)))
+                      (entry (assoc (subseq line position end) names :test #'string=)))
+                 (when entry (pushnew (cdr entry) found :test #'string=))
+                 (setf start end))))
+    (remove-if-not (lambda (whole) (member whole found :test #'string=))
+                   (mapcar (lambda (entry) (register-operand (car entry))) (target-registers target)))))
+
+(defun lower-placed (target machine expression placements &key (scratch (convention target :scratch)))
+  "Return the lines of assembler that perform EXPRESSION, a semantic expression
+of MACHINE, on TARGET, with the values that EXPRESSION names placed by an
+allocator, and as a second value the registers that the lines may change.
+
+PLACEMENTS is an alist from the names of the values, symbols or strings, to
+their operands: registers, such as \"%rsi\", or slots, such as \"16(%r13)\". A
+value is read from its operand, and (set name value) stores into it. Locals
+bound by LET shadow placements; the storage of MACHINE may not be placed.
+SCRATCH names the registers that the lowering may use as temporaries, by
+default the convention :SCRATCH of TARGET; none of them may hold a placement.
+
+The registers changed are those that the lines name other than the storage of
+MACHINE and the registers of PLACEMENTS: the temporaries, and the registers that
+templates use by name, such as RCX for a shift. When the lines call code, a routine of the
+kernel, native code or the host, they are every register of TARGET other than
+the storage of MACHINE. A register of PLACEMENTS changes only when EXPRESSION sets
+its value."
+  (let* ((placements (mapcar (lambda (entry) (cons (string (car entry)) (cdr entry))) placements))
+         (emitter (make-emitter target machine :scratch scratch :placements placements))
+         (storage (mapcar #'cdr (emitter-storage emitter)))
+         (placed (remove-if-not (lambda (operand) (register-operand-p target operand))
+                                (mapcar #'cdr placements))))
+    (dolist (entry placements)
+      (when (%storage-operand emitter (intern (car entry) :keyword))
+        (error "~A is storage of the machine and cannot be placed." (car entry))))
+    (dolist (register scratch)
+      (when (member (register-operand register) placed :test #'string=)
+        (error "The scratch register ~A holds a placement." register)))
+    (lower-effect emitter expression)
+    (let ((lines (reverse (emitter-lines emitter))))
+      (values lines
+              (remove-if (lambda (register)
+                           (or (member register storage :test #'string=)
+                               (member register placed :test #'string=)))
+                         (if (emitter-calls emitter)
+                             (mapcar (lambda (entry) (register-operand (car entry)))
+                                     (target-registers target))
+                             (%registers-in target lines)))))))
