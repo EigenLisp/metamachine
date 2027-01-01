@@ -2,6 +2,15 @@
 
 The versions of the EigenLisp Metamachine. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), and the versions follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), by the rule of the [plan](https://github.com/EigenLisp/design-specification/blob/main/plan/02-decisions.md), decision 2.4, item 7: each merged pull request that changes the Metamachine gives it a new version. The versions up to 0.8.0 were assigned on 2026-12-29 by that rule, and may differ from those that `eigl-metamachine.asd` stated at the time.
 
+## [0.11.0] - 2027-01-01
+
+[#14](https://github.com/EigenLisp/metamachine/pull/14)
+
+### Added
+
+- The save records of native code (design-specification, native back end draft 0, section 5, item 2). The effects `(save-native-registers head)` and `(restore-native-registers head)`, for the kernel's entries that native code calls, where HEAD names the item of data that holds the head of the chain of save records. They are lowered by the new named templates `:save-native` and `:restore-native` of each target: the first pushes a record (the previous head, a copy of the return address, R14 and the allocatable registers) and makes it the head of the chain; the second unlinks it and restores the registers, which the collector may have updated. Both change only RCX, so the first can precede any use of the registers and the second keeps RAX.
+- The convention `:allocatable` of the x86-64 targets: RSI, RDI, R8 to R11, RBX and R15, in the order of the save records.
+
 ## [0.10.0] - 2027-01-01
 
 [#13](https://github.com/EigenLisp/metamachine/pull/13)
@@ -96,6 +105,7 @@ The versions of the EigenLisp Metamachine. The format follows [Keep a Changelog 
 
 - The Metamachine of the proof-of-concept pass: descriptions in the provisional notation, the expansion of affixes, an assembler and a disassembler, and a threaded interpreter kernel in x86-64 assembly, generated through the templates of the target.
 
+[0.11.0]: https://github.com/EigenLisp/metamachine/pull/14
 [0.10.0]: https://github.com/EigenLisp/metamachine/pull/13
 [0.9.0]: https://github.com/EigenLisp/metamachine/pull/12
 [0.8.0]: https://github.com/EigenLisp/metamachine/pull/9

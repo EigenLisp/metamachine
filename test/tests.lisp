@@ -179,6 +179,93 @@ them, and reports the registers that the lines may change."
              (calls-p '(set acc (call twice (add w64 acc (constant w64 1)))) "twice")))))
 (register-test 'test-inline-routines)
 
+(defun %save-record-program (save restore)
+  "The text of a program for x86-64 Linux that sets the allocatable registers and
+R14, calls a routine that saves them by the lines SAVE, checks its record,
+updates the saved RSI as a collector would, changes every register, restores
+them by the lines RESTORE and returns 55 in RAX; the program then exits with
+status 0 when every register, the head of the chain and RAX are as expected,
+and otherwise with the number of the first check that failed."
+  (with-output-to-string (stream)
+    (flet ((line (control &rest arguments)
+             (format stream "~8T~?~%" control arguments))
+           (check (number operand value)
+             (format stream "~8Tmovq $~D, %r12~%~8Tcmpq $~D, ~A~%~8Tjne fail~%"
+                     number value operand)))
+      (format stream "~8T.text~%~8T.globl _start~%_start:~%")
+      (loop for register in '("%rsi" "%rdi" "%r8" "%r9" "%r10" "%r11" "%rbx" "%r15" "%r14")
+            for value from 1
+            do (line "movq $~D, ~A" value register))
+      (line "call routine")
+      (loop for (register value) in '(("%rsi" 100) ("%rdi" 2) ("%r8" 3) ("%r9" 4) ("%r10" 5)
+                                      ("%r11" 6) ("%rbx" 7) ("%r15" 8) ("%r14" 9) ("%rax" 55))
+            for number from 1
+            do (check number register value))
+      (line "movq $11, %r12")
+      (line "cmpq $0, data_chain(%rip)")
+      (line "jne fail")
+      (line "xorq %r12, %r12")
+      (format stream "fail:~%")
+      (line "movq %r12, %rdi")
+      (line "movq $60, %rax")
+      (line "syscall")
+      (format stream "routine:~%")
+      (dolist (text save) (write-line text stream))
+      ;; The head of the chain is the record; the record holds the return
+      ;; address; then the collector's update of RSI.
+      (line "movq $12, %r12")
+      (line "cmpq %rsp, data_chain(%rip)")
+      (line "jne fail")
+      (line "movq $13, %r12")
+      (line "movq 8(%rsp), %rcx")
+      (line "cmpq %rcx, 88(%rsp)")
+      (line "jne fail")
+      (line "movq $100, 24(%rsp)")
+      (dolist (register '("%rsi" "%rdi" "%r8" "%r9" "%r10" "%r11" "%rbx" "%r15" "%r14"))
+        (line "movq $-1, ~A" register))
+      (line "movq $55, %rax")
+      (dolist (text restore) (write-line text stream))
+      (line "ret")
+      (format stream "~8T.data~%data_chain:~%~8T.quad 0~%~8T.section .note.GNU-stack,\"\",@progbits~%"))))
+
+(defun test-save-records ()
+  "The templates :SAVE-NATIVE and :RESTORE-NATIVE push and pop a save record of
+the layout of the native back end, draft 0, section 5, item 2, in the order of
+the convention :ALLOCATABLE, and the registers restored are those of the
+record, as the collector left them."
+  (dolist (target (list (x86-64-target) (x86-64-windows-target)))
+    (check "the allocatable registers are those of the native back end, in order"
+           (equal (mapcar #'string-downcase (mapcar #'string (eigl-metamachine::convention target :allocatable)))
+                  '("rsi" "rdi" "r8" "r9" "r10" "r11" "rbx" "r15"))))
+  (let* ((target (x86-64-target))
+         (machine (toy-machine))
+         (save (lower-expression target machine '(save-native-registers chain)))
+         (restore (lower-expression target machine '(restore-native-registers chain))))
+    (check "saving changes no register but RCX before the record is pushed"
+           (notany (lambda (line) (search "%rax" line)) save))
+    (check "restoring keeps RAX, which may hold the result"
+           (notany (lambda (line) (search "%rax" line)) restore))
+    (check "the registers are pushed in the reverse of the convention's order"
+           (equal (subseq (mapcar (lambda (line) (string-trim '(#\Space #\Tab) line)) save) 0 8)
+                  (mapcar (lambda (register) (format nil "pushq %~(~A~)" register))
+                          (reverse (eigl-metamachine::convention target :allocatable)))))
+    (if (not (%program-available-p "as"))
+        (format t "~&;; The GNU assembler is absent: the save record is not run.~%")
+        (let* ((directory (uiop:ensure-directory-pathname
+                           (merge-pathnames "eigl-metamachine-test/" (uiop:temporary-directory))))
+               (source (merge-pathnames "save-record.s" directory))
+               (object (merge-pathnames "save-record.o" directory))
+               (program (merge-pathnames "save-record" directory)))
+          (ensure-directories-exist source)
+          (with-open-file (stream source :direction :output :if-exists :supersede)
+            (write-string (%save-record-program save restore) stream))
+          (uiop:run-program (list "as" "-o" (namestring object) (namestring source)))
+          (uiop:run-program (list "ld" "-o" (namestring program) (namestring object)))
+          (check "registers saved, updated in the record and restored are as expected"
+                 (zerop (nth-value 2 (uiop:run-program (list (namestring program))
+                                                       :ignore-error-status t))))))))
+(register-test 'test-save-records)
+
 (defun %octets (pathname)
   "The octets of the file PATHNAME."
   (with-open-file (stream pathname :element-type '(unsigned-byte 8))

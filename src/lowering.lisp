@@ -875,6 +875,13 @@ and return DESTINATION. Otherwise emit nothing and return NIL."
        (unless (and (symbolp (second expression)) (%operand-expression emitter (second expression)))
          (error "In native code, (jump ...) takes an operand: ~S." expression))
        (emit-named emitter :jump "?LABEL" "hole_jump"))
+      ((member head '("SAVE-NATIVE-REGISTERS" "RESTORE-NATIVE-REGISTERS") :test #'equal)
+       ;; The operand names the item of data that holds the head of the chain
+       ;; of save records; only the kernel's entries use these effects.
+       (when (emitter-native emitter)
+         (error "~S in native code." expression))
+       (emit-named emitter (if (equal head "SAVE-NATIVE-REGISTERS") :save-native :restore-native)
+                   "?HEAD" (mangle "data_" (second expression))))
       ((equal head "SET-HOST-STACK")
        (let ((register (lower-value emitter (second expression))))
          (emit-named emitter :set-host-stack "?VALUE" register)
