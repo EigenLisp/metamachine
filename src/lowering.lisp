@@ -933,10 +933,20 @@ operands (such as \"%eax\"), to the operands of the whole registers."
                      when part collect (cons part whole))))
 
 (defun %registers-in (target lines)
-  "The whole registers of TARGET named in LINES, each once, in the order of the
-registers of TARGET."
+  "The whole registers of TARGET named in LINES, or changed by an instruction of
+LINES without being named (the convention :IMPLICIT-CHANGES of TARGET), each
+once, in the order of the registers of TARGET."
   (let ((names (%register-names target))
+        (implicit (let ((entry (assoc :implicit-changes (target-conventions target))))
+                    (and entry (cdr entry))))
         (found '()))
+    (dolist (line lines)
+      (let* ((text (string-left-trim '(#\Space #\Tab) line))
+             (mnemonic (subseq text 0 (or (position-if (lambda (c) (member c '(#\Space #\Tab))) text)
+                                          (length text))))
+             (entry (assoc mnemonic implicit :test #'string-equal)))
+        (dolist (register (rest entry))
+          (pushnew (register-operand register) found :test #'string=))))
     (dolist (line lines)
       (loop with start = 0
             for position = (position #\% line :start start)
@@ -961,9 +971,11 @@ bound by LET shadow placements; the storage of MACHINE may not be placed.
 SCRATCH names the registers that the lowering may use as temporaries, by
 default the convention :SCRATCH of TARGET; none of them may hold a placement.
 
-The registers changed are those that the lines name other than the storage of
-MACHINE and the registers of PLACEMENTS: the temporaries, and the registers that
-templates use by name, such as RCX for a shift. When the lines call code, a routine of the
+The registers changed are those that the lines name, or that their
+instructions change without naming them (the convention :IMPLICIT-CHANGES of
+TARGET, such as RDX for CQTO), other than the storage of MACHINE and the
+registers of PLACEMENTS: the temporaries, and the registers that templates use
+by name, such as RCX for a shift. When the lines call code, a routine of the
 kernel, native code or the host, they are every register of TARGET other than
 the storage of MACHINE. A register of PLACEMENTS changes only when EXPRESSION sets
 its value."

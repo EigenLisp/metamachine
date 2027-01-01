@@ -9,7 +9,7 @@ target architecture from a description of the machine and of the target."
   :author "Claude (Anthropic)"
   :maintainer "\"the Phoeron\" Colin J.E. Lupton <thephoeron@protonmail.com>"
   :license "MIT"
-  :version "0.11.0"
+  :version "0.12.0"
   :depends-on ("uiop")
   :serial t
   :components ((:module "src"
@@ -20,6 +20,7 @@ target architecture from a description of the machine and of the target."
                              (:file "codec")
                              (:file "encoding")
                              (:file "lowering")
+                             (:file "selector")
                              (:file "kernel"))))
   :in-order-to ((test-op (test-op "eigl-metamachine/test"))))
 
