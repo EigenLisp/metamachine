@@ -39,8 +39,11 @@
 (convention :result rax)
 (convention :entry "_start")
 (convention :assembler ("x86_64-w64-mingw32-as"))
+;;; --nxcompat marks the executable compatible with data execution prevention,
+;;; so that Windows maps no data executable; it is the default of recent
+;;; binutils, and is given so as not to depend on it.
 (convention :linker ("x86_64-w64-mingw32-ld" "--subsystem" "console" "-e" "_start"
-                     "--stack" "8388608"))
+                     "--stack" "8388608" "--nxcompat"))
 (convention :libraries ("-L/usr/x86_64-w64-mingw32/lib" "-lkernel32" "-lshell32" "-lws2_32" "-liphlpapi"
                         "-lbcrypt"))
 (convention :executable-suffix ".exe")

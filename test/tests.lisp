@@ -179,6 +179,37 @@ them, and reports the registers that the lines may change."
              (calls-p '(set acc (call twice (add w64 acc (constant w64 1)))) "twice")))))
 (register-test 'test-inline-routines)
 
+(defun %octets (pathname)
+  "The octets of the file PATHNAME."
+  (with-open-file (stream pathname :element-type '(unsigned-byte 8))
+    (let ((octets (make-array (file-length stream) :element-type '(unsigned-byte 8))))
+      (read-sequence octets stream)
+      octets)))
+
+(defun %little-endian (octets start count)
+  "The unsigned integer in the COUNT octets of OCTETS from START, least
+significant first."
+  (loop for index from 0 below count
+        sum (ash (aref octets (+ start index)) (* 8 index))))
+
+(defun %elf-stack-flags (pathname)
+  "The flags of the PT_GNU_STACK program header of the 64-bit ELF executable
+PATHNAME, or NIL when it has none."
+  (let* ((octets (%octets pathname))
+         (offset (%little-endian octets 32 8))
+         (size (%little-endian octets 54 2))
+         (count (%little-endian octets 56 2)))
+    (loop for index from 0 below count
+          for header = (+ offset (* index size))
+          when (= (%little-endian octets header 4) #x6474E551)
+            return (%little-endian octets (+ header 4) 4))))
+
+(defun %pe-dll-characteristics (pathname)
+  "The DllCharacteristics of the PE32+ executable PATHNAME."
+  (let* ((octets (%octets pathname))
+         (optional-header (+ (%little-endian octets #x3C 4) 24)))
+    (%little-endian octets (+ optional-header 70) 2)))
+
 (defun test-kernel ()
   "The generated kernel assembles, links and runs the test program."
   (let* ((machine (toy-machine))
@@ -198,6 +229,9 @@ them, and reports the registers that the lines may change."
       (check "the kernel prints 42, 3, 2 and 1"
              (string= output (format nil "42~%3~%2~%1~%")))
       (check "the kernel exits with status 7" (= status 7)))
+    (let ((flags (%elf-stack-flags kernel)))
+      (check "the kernel marks its stack as not executable"
+             (and flags (zerop (logand flags 1)))))
     (check "the kernel reads its argument count from the entry stack"
            (= 13 (nth-value 2 (uiop:run-program (list (namestring kernel) "a" "b")
                                                 :ignore-error-status t))))))
@@ -225,6 +259,8 @@ environment variable EIGL_WINE, or wine."
              (wine (or (uiop:getenv "EIGL_WINE") "wine")))
         (check "the Windows kernel is named with .exe"
                (string= "exe" (pathname-type kernel)))
+        (check "the Windows kernel is compatible with data execution prevention"
+               (logtest #x100 (%pe-dll-characteristics kernel)))
         (if (not (%program-available-p wine))
             (format t "~&;; Wine is absent: the Windows kernel is not run.~%")
             (multiple-value-bind (output error-output status)

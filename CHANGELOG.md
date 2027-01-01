@@ -2,6 +2,18 @@
 
 The versions of the EigenLisp Metamachine. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), and the versions follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), by the rule of the [plan](https://github.com/EigenLisp/design-specification/blob/main/plan/02-decisions.md), decision 2.4, item 7: each merged pull request that changes the Metamachine gives it a new version. The versions up to 0.8.0 were assigned on 2026-12-29 by that rule, and may differ from those that `eigl-metamachine.asd` stated at the time.
 
+## [0.10.0] - 2027-01-01
+
+[#13](https://github.com/EigenLisp/metamachine/pull/13)
+
+### Added
+
+- The convention `:assembly-trailer` of a target: lines of assembler that end the generated kernel.
+
+### Security
+
+- The kernel for x86-64 Linux marks its stack as not executable, by a `.note.GNU-stack` section given as the trailer of the target. Without it, the linker wrote no `PT_GNU_STACK` header, and a Linux kernel older than 5.8 then makes every readable mapping of the process executable, the dynamic space included. The kernel for x86-64 Windows is linked with `--nxcompat`, the default of recent binutils, so that its compatibility with data execution prevention does not depend on the version of the linker. Tests check both headers of the executables.
+
 ## [0.9.0] - 2026-12-31
 
 [#12](https://github.com/EigenLisp/metamachine/pull/12)
@@ -84,6 +96,7 @@ The versions of the EigenLisp Metamachine. The format follows [Keep a Changelog 
 
 - The Metamachine of the proof-of-concept pass: descriptions in the provisional notation, the expansion of affixes, an assembler and a disassembler, and a threaded interpreter kernel in x86-64 assembly, generated through the templates of the target.
 
+[0.10.0]: https://github.com/EigenLisp/metamachine/pull/13
 [0.9.0]: https://github.com/EigenLisp/metamachine/pull/12
 [0.8.0]: https://github.com/EigenLisp/metamachine/pull/9
 [0.7.0]: https://github.com/EigenLisp/metamachine/pull/8

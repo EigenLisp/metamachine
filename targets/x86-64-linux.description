@@ -35,6 +35,10 @@
 (convention :result rax)
 (convention :system-call-arguments (rdi rsi rdx r10 r8 r9))
 (convention :entry "_start")
+;;; Marks the stack as not executable. Without it the linker writes no
+;;; PT_GNU_STACK header, and a Linux kernel older than 5.8 then makes every
+;;; readable mapping of the process executable, the dynamic space included.
+(convention :assembly-trailer (".section .note.GNU-stack,\"\",@progbits"))
 
 ;;; Control templates. In these, ?LABEL, ?ROUTINE, ?N and ?FRAME are literals;
 ;;; other variables are operands: registers or memory.

@@ -161,7 +161,11 @@ through a table of 256 entries indexed by the first octet of the instruction."
                         (if instruction
                             (mangle "op_" (instruction-name instruction))
                             "op_invalid"))))
-            (dolist (line (%data-lines machine)) (write-line line stream))))))))
+            (dolist (line (%data-lines machine)) (write-line line stream))
+            ;; Directives that end the file, such as the marking of the stack
+            ;; as not executable on Linux.
+            (dolist (line (%tool-convention target :assembly-trailer '()))
+              (format stream "~8T~A~%" line))))))))
 
 (defun %tool-convention (target key default)
   "Return the convention KEY of TARGET, or DEFAULT when TARGET has none."
