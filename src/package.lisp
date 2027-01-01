@@ -48,6 +48,9 @@
    #:expand-target
    #:lower-expression
    #:lower-placed
+   #:machine-operations
+   #:make-patterns
+   #:write-native-selector
    #:generate-kernel
    #:kernel-linkage
    #:native-templates

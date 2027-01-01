@@ -29,6 +29,11 @@
 (register r13 :low32 "%r13d" :low16 "%r13w" :low8 "%r13b")
 (register r14 :low32 "%r14d" :low16 "%r14w" :low8 "%r14b")
 (register r15 :low32 "%r15d" :low16 "%r15w" :low8 "%r15b")
+;;; The registers of SSE, which templates of arithmetic on doubles name.
+(register xmm0) (register xmm1) (register xmm2) (register xmm3)
+(register xmm4) (register xmm5) (register xmm6) (register xmm7)
+(register xmm8) (register xmm9) (register xmm10) (register xmm11)
+(register xmm12) (register xmm13) (register xmm14) (register xmm15)
 
 (convention :storage-registers (rbx r12 r13 r14 r15))
 (convention :scratch (rsi rdi r8 r9 r10 r11))
@@ -36,6 +41,9 @@
 ;;; the save records (design-specification, native back end draft 0, section
 ;;; 4, item 2).
 (convention :allocatable (rsi rdi r8 r9 r10 r11 rbx r15))
+;;; The registers that instructions of the templates change without naming
+;;; them, by mnemonic, so that LOWER-PLACED reports them.
+(convention :implicit-changes (("cqto" rdx) ("idivq" rax rdx) ("divq" rax rdx)))
 (convention :result rax)
 (convention :system-call-arguments (rdi rsi rdx r10 r8 r9))
 (convention :entry "_start")

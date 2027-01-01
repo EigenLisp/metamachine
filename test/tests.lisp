@@ -266,6 +266,116 @@ record, as the collector left them."
                                                        :ignore-error-status t))))))))
 (register-test 'test-save-records)
 
+(defun %selector-random (state limit)
+  "A number below LIMIT from STATE, a cons holding a state of 64 bits of
+xorshift, which it advances, so that the test draws the same instances on
+every implementation."
+  (let ((x (car state)))
+    (setf x (logand (logxor x (ash x 13)) #xFFFFFFFFFFFFFFFF))
+    (setf x (logxor x (ash x -7)))
+    (setf x (logand (logxor x (ash x 17)) #xFFFFFFFFFFFFFFFF))
+    (setf (car state) x)
+    (mod x limit)))
+
+(defun %selector-instance (set target role-classes temporaries state)
+  "Random concrete operands for ROLE-CLASSES and TEMPORARIES temporaries: the
+bindings of the holes, the placements for LOWER-PLACED, the scratch registers
+and the expression's constant."
+  (let* ((pool (copy-list (eigl-metamachine::convention target :allocatable)))
+         (bindings '()) (placements '()) (constant nil))
+    (flet ((take ()
+             (let ((register (nth (%selector-random state (length pool)) pool)))
+               (setf pool (remove register pool))
+               register)))
+      (loop for (role . class) in role-classes
+            do (ecase class
+                 (:register
+                  (let ((register (take)))
+                    (push (cons (intern (string role) :keyword)
+                                (eigl-metamachine::%register-number set (string-downcase (string register))))
+                          bindings)
+                    (push (cons (string role) (format nil "%~(~A~)" register)) placements)))
+                 (:slot
+                  (let ((displacement (* 8 (- (%selector-random state 4000) 2000))))
+                    (push (cons (intern (string role) :keyword) displacement) bindings)
+                    (push (cons (string role) (format nil "~D(%r13)" displacement)) placements)))
+                 (:imm8 (setf constant (%selector-random state 64)))
+                 (:imm32 (setf constant (- (%selector-random state (expt 2 32)) (expt 2 31))))
+                 (:imm64 (setf constant (%selector-random state (expt 2 64))))
+                 (:label nil)))
+      (when constant (push (cons :k constant) bindings))
+      (push (cons :l "far_label") bindings)
+      (let ((scratch (loop repeat temporaries collect (take))))
+        (loop for register in scratch
+              for index from 0
+              do (push (cons (intern (format nil "T~D" index) :keyword)
+                             (eigl-metamachine::%register-number set (string-downcase (string register))))
+                       bindings))
+        (values bindings placements scratch constant)))))
+
+(defun test-native-selector ()
+  "The generated selector fills each pattern and assembles it, by its
+generated encoders, into the octets and relocations that LOWER-PLACED and the
+interpreted encoder give for the same operands, on random instances; the
+file is the same when written again."
+  (let* ((set (read-instruction-set (resource "targets/x86-64.description")))
+         (target (x86-64-target))
+         (machine (toy-machine))
+         (directory (uiop:ensure-directory-pathname
+                     (merge-pathnames "eigl-metamachine-test/" (uiop:temporary-directory))))
+         (file (merge-pathnames "selector.lisp" directory))
+         (again (merge-pathnames "selector-again.lisp" directory))
+         (package (or (find-package "EIGL-SELECTOR-TEST") (make-package "EIGL-SELECTOR-TEST" :use '("COMMON-LISP"))))
+         (state (list 88172645463325252))
+         (failures '())
+         (instances 0))
+    (ensure-directories-exist file)
+    (write-native-selector file target machine set)
+    (write-native-selector again target machine set)
+    (check "the selector is written the same way twice"
+           (equalp (%octets file) (%octets again)))
+    (let ((*package* package)) (load file))
+    (flet ((call (name &rest arguments) (apply (find-symbol name package) arguments)))
+      (dolist (operation (machine-operations))
+        (dolist (role-classes (eigl-metamachine::%combinations (third operation)))
+          (let* ((key (cons (intern (symbol-name (first operation)) :keyword) (mapcar (lambda (role) (cdr (assoc role role-classes)))
+                                                       (mapcar #'first (third operation)))))
+                 (pattern (call "NATIVE-PATTERN" key)))
+            (if (null pattern)
+                (push (list key :missing) failures)
+                (dotimes (trial 6)
+                  (multiple-value-bind (bindings placements scratch constant)
+                      (%selector-instance set target role-classes (fourth pattern) state)
+                    (incf instances)
+                    (let* ((form (second operation))
+                           (instance (subst-if (list (find-symbol "CONSTANT" :eigl-metamachine) (find-symbol "W64" :eigl-metamachine) constant)
+                                               (lambda (part) (and (consp part) (symbolp (first part)) (string= (symbol-name (first part)) "CONSTANT")))
+                                               form))
+                           (lines (if (keywordp (first form))
+                                      (let ((emitter (eigl-metamachine::make-emitter target machine :scratch scratch
+                                                                                     :placements placements)))
+                                        (if (eq (first form) :jump)
+                                            (eigl-metamachine::emit-named emitter :jump "?LABEL" "far_label")
+                                            (let ((register (eigl-metamachine::lower-value emitter 'a)))
+                                              (eigl-metamachine::emit-named emitter :branch-zero "?VALUE" register
+                                                                            "?LABEL" "far_label")))
+                                        (reverse (eigl-metamachine::emitter-lines emitter)))
+                                      (lower-placed target machine instance placements :scratch scratch)))
+                           (counter 0))
+                      (multiple-value-bind (expected expected-relocations)
+                          (assemble-native set (remove nil (mapcar #'parse-assembly-line lines)))
+                        (multiple-value-bind (octets relocations)
+                            (call "NATIVE-ASSEMBLE"
+                                  (call "NATIVE-FILL" pattern bindings
+                                        (lambda (name) (format nil "~A_~D" name (incf counter)))))
+                          (unless (and (equalp octets expected) (equal relocations expected-relocations))
+                            (push (list key lines octets expected) failures)))))))))))
+    (check (format nil "every pattern of ~D random instances assembles as the Metamachine does" instances)
+           (null failures))
+    (when failures
+      (format t "~&;; first failures: ~S~%" (subseq failures 0 (min 3 (length failures))))))))
+(register-test 'test-native-selector)
+
 (defun %octets (pathname)
   "The octets of the file PATHNAME."
   (with-open-file (stream pathname :element-type '(unsigned-byte 8))

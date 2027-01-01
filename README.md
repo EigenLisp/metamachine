@@ -47,6 +47,13 @@ From a description of the kind `:instruction-set`, it generates an encoder of na
 ;; => the lines, and the registers changed, among them %rcx, which the shift uses
 ```
 
+`write-native-selector` writes, once, a file of Lisp from which EigenLisp Core selects and encodes native code without the Metamachine: a pattern for each machine operation and each class of its operands, lowered by `lower-placed` with its registers, slots, constants and labels made holes, and an encoder for each encoding of the instruction set that the patterns use:
+
+```lisp
+(eigl-metamachine:write-native-selector #p"selector.lisp" target machine
+                                        (eigl-metamachine:read-instruction-set #p"targets/x86-64.description"))
+```
+
 ## Tests
 
 ```lisp

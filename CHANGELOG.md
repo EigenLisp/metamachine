@@ -2,6 +2,24 @@
 
 The versions of the EigenLisp Metamachine. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), and the versions follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), by the rule of the [plan](https://github.com/EigenLisp/design-specification/blob/main/plan/02-decisions.md), decision 2.4, item 7: each merged pull request that changes the Metamachine gives it a new version. The versions up to 0.8.0 were assigned on 2026-12-29 by that rule, and may differ from those that `eigl-metamachine.asd` stated at the time.
 
+## [0.12.0] - 2027-01-01
+
+[#15](https://github.com/EigenLisp/metamachine/pull/15)
+
+### Added
+
+- The generator of the native selector of EigenLisp Core, `write-native-selector` (design-specification, native back end draft 0, section 3.1), in `src/selector.lisp`. It writes one file of Lisp for a target, which Core loads in its boot so that it never runs the Metamachine when it compiles:
+  - **Patterns.** One pattern for each machine operation (`machine-operations`) and each combination of the classes of its operands. A pattern is the lowering of the operation by `lower-placed`, with the placed registers, slots, constants, temporaries and labels made holes, plus the registers it changes. The generator rejects a pattern that uses its destination before its last instruction, names an allocatable register, uses an index register or RIP, or does not use its constant as an immediate.
+  - **Encoders.** A function of Lisp for each encoding of the instruction set that the patterns use, with the helpers they call.
+  - **Use.** The functions that fill a pattern's holes (`native-fill`), encode an instruction (`native-encode`) and assemble a function (`native-assemble`).
+  - The file is written in a syntax that every implementation writes and reads alike, so it is the same whichever implementation writes it.
+- The register forms of `movzwq`, `movsbq` and `movswq` in the instruction-set description of x86-64, which the patterns of sign and zero extension need.
+- The XMM registers in the target descriptions of x86-64, and the convention `:implicit-changes` (RAX and RDX for `cqto`, `idivq` and `divq`).
+
+### Fixed
+
+- `lower-placed` reported neither the registers that an instruction changes without naming them, such as RDX for `cqto` and `idivq`, nor the XMM registers that templates name, such as XMM0 and XMM1 for `fadd`. It now reports both. None of these is allocatable, so no code was affected.
+
 ## [0.11.0] - 2027-01-01
 
 [#14](https://github.com/EigenLisp/metamachine/pull/14)
@@ -105,6 +123,7 @@ The versions of the EigenLisp Metamachine. The format follows [Keep a Changelog 
 
 - The Metamachine of the proof-of-concept pass: descriptions in the provisional notation, the expansion of affixes, an assembler and a disassembler, and a threaded interpreter kernel in x86-64 assembly, generated through the templates of the target.
 
+[0.12.0]: https://github.com/EigenLisp/metamachine/pull/15
 [0.11.0]: https://github.com/EigenLisp/metamachine/pull/14
 [0.10.0]: https://github.com/EigenLisp/metamachine/pull/13
 [0.9.0]: https://github.com/EigenLisp/metamachine/pull/12
