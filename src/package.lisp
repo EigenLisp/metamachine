@@ -47,6 +47,7 @@
    #:target
    #:expand-target
    #:lower-expression
+   #:lower-placed
    #:generate-kernel
    #:kernel-linkage
    #:native-templates

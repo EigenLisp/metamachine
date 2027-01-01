@@ -116,6 +116,53 @@ with status 7.")
            (find-if (lambda (line) (search "%rbx" line)) lines))))
 (register-test 'test-lowering)
 
+(defun test-lower-placed ()
+  "LOWER-PLACED reads and sets values in the operands where an allocator placed
+them, and reports the registers that the lines may change."
+  (let ((target (x86-64-target))
+        (machine (toy-machine)))
+    (multiple-value-bind (lines changed)
+        (lower-placed target machine '(set acc (add w64 v (constant w64 5))) '((v . "%r14")))
+      (check "a placed value is read from its register"
+             (find-if (lambda (line) (search "%r14" line)) lines))
+      (check "the placed register is not reported as changed"
+             (not (member "%r14" changed :test #'string=)))
+      (check "the storage of the machine is not reported as changed"
+             (not (member "%rbx" changed :test #'string=)))
+      (check "the temporary is reported as changed"
+             (equal changed '("%rsi"))))
+    (multiple-value-bind (lines changed)
+        (lower-placed target machine '(set w (shl w64 v n))
+                      '((v . "%r14") (n . "%r15") (w . "%r9")) :scratch '(rdi r8))
+      (check "a set stores into the placed register"
+             (search "%r9" (car (last lines))))
+      (check "a register that a template uses by name is reported"
+             (member "%rcx" changed :test #'string=))
+      (check "temporaries come only from the scratch registers given"
+             (notany (lambda (register) (member register changed :test #'string=))
+                     '("%rsi" "%r10" "%r11")))
+      (check "a set placed register is not reported as changed"
+             (not (member "%r9" changed :test #'string=))))
+    (let ((changed (nth-value 1 (lower-placed target machine '(set w (load w64 v))
+                                              '((v . "8(%r12)") (w . "%r14"))))))
+      (check "a value placed in a slot is read from it" (equal changed '("%rsi"))))
+    (let ((changed (nth-value 1 (lower-placed target machine
+                                              '(set acc (call-address (load w64 (address heap))))
+                                              '((v . "%r14"))))))
+      (check "a call changes every register but storage and placements"
+             (and (member "%rax" changed :test #'string=)
+                  (member "%r11" changed :test #'string=)
+                  (not (member "%r14" changed :test #'string=))
+                  (not (member "%r12" changed :test #'string=)))))
+    (check "lower-expression is unchanged"
+           (equal (lower-expression target machine '(set acc (add w64 acc (constant w64 5))))
+                  (lower-placed target machine '(set acc (add w64 acc (constant w64 5))) '())))
+    (check-error "storage of the machine cannot be placed"
+                 (lambda () (lower-placed target machine '(set acc v) '((acc . "%r14")))))
+    (check-error "a scratch register cannot hold a placement"
+                 (lambda () (lower-placed target machine '(set acc v) '((v . "%rsi")))))))
+(register-test 'test-lower-placed)
+
 (defun test-inline-routines ()
   "Calls of inline routines are expanded in place where their form permits."
   (let ((target (x86-64-target))

@@ -37,6 +37,16 @@ From a description of the kind `:instruction-set`, it generates an encoder of na
 
 `build-kernel` assembles and links the kernel with the commands of the target's conventions: the GNU assembler and linker on Linux, and the MinGW-w64 binutils for Windows.
 
+`lower-placed` translates one semantic expression for a compiler's back end, whose register allocator has already placed the values that the expression names. It returns the lines of assembler and the registers that they may change, so that the allocator can keep values out of them:
+
+```lisp
+(eigl-metamachine:lower-placed target machine
+                               '(set w (shl w64 v n))
+                               '((v . "%r14") (n . "%r15") (w . "%r9"))
+                               :scratch '(rdi r8))
+;; => the lines, and the registers changed, among them %rcx, which the shift uses
+```
+
 ## Tests
 
 ```lisp

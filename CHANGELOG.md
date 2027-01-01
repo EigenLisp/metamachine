@@ -2,6 +2,15 @@
 
 The versions of the EigenLisp Metamachine. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), and the versions follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), by the rule of the [plan](https://github.com/EigenLisp/design-specification/blob/main/plan/02-decisions.md), decision 2.4, item 7: each merged pull request that changes the Metamachine gives it a new version. The versions up to 0.8.0 were assigned on 2026-12-29 by that rule, and may differ from those that `eigl-metamachine.asd` stated at the time.
 
+## [0.9.0] - 2026-12-31
+
+[#12](https://github.com/EigenLisp/metamachine/pull/12)
+
+### Added
+
+- The function `lower-placed`, for the native back end of EigenLisp Core (design-specification, native back end draft 0, section 3, *Changes to the Metamachine*). It translates a semantic expression whose values an allocator has placed in registers or slots, reading them from there and storing into them by `set`, and returns as a second value the registers that the lines may change: the temporaries, the registers that templates use by name, such as RCX for a shift, and, when the lines call code, every register but the storage of the machine. The keyword `:scratch` names the registers that it may use as temporaries.
+- `make-emitter` takes the keywords `:scratch` and `:placements`, with defaults that keep its former behaviour.
+
 ## [0.8.0] - 2026-12-29
 
 [#9](https://github.com/EigenLisp/metamachine/pull/9)
@@ -75,6 +84,7 @@ The versions of the EigenLisp Metamachine. The format follows [Keep a Changelog 
 
 - The Metamachine of the proof-of-concept pass: descriptions in the provisional notation, the expansion of affixes, an assembler and a disassembler, and a threaded interpreter kernel in x86-64 assembly, generated through the templates of the target.
 
+[0.9.0]: https://github.com/EigenLisp/metamachine/pull/12
 [0.8.0]: https://github.com/EigenLisp/metamachine/pull/9
 [0.7.0]: https://github.com/EigenLisp/metamachine/pull/8
 [0.6.0]: https://github.com/EigenLisp/metamachine/pull/7
