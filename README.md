@@ -35,7 +35,7 @@ From a description of the kind `:instruction-set`, it generates an encoder of na
   (eigl-metamachine:build-kernel machine target "build/"))
 ```
 
-`build-kernel` assembles and links the kernel with the commands of the target's conventions: the GNU assembler and linker on Linux, and the MinGW-w64 binutils for Windows.
+`build-kernel` assembles and links the kernel with the commands of the target's conventions: the GNU assembler and linker on Linux, and the MinGW-w64 binutils for Windows. On both, the kernel maps no data executable: on Linux its stack is marked as not executable, and on Windows it is marked compatible with data execution prevention.
 
 `lower-placed` translates one semantic expression for a compiler's back end, whose register allocator has already placed the values that the expression names. It returns the lines of assembler and the registers that they may change, so that the allocator can keep values out of them:
 
