@@ -1,0 +1,109 @@
+;;;; actions.description
+;;;; A machine whose actions exercise the lowering of actions into machine
+;;;; operations (src/actions.lisp): their shapes are those of the actions of the
+;;;; VLM, in small.
+;;;;
+;;;; Copyright (c) 2027 The EigenLisp Contributors. MIT License.
+
+(description actions
+  :kind :machine
+  :word-size 64
+  :byte-order :little)
+
+(type index8 (card 8))
+
+(storage stack :kind :stack :mode w64)
+(storage pc :kind :program-counter :mode w64)
+
+(field opcode 8)
+
+(data nil-object :reserve 16)
+(data counter :reserve 8)
+
+;;; Two operands, each checked, then the sum, as FIXNUM-ADD.
+(rule checked-add ()
+  :image ((opcode #x01))
+  :action (let ((b (pop stack)) (a (pop stack)))
+            (if (ne w64 (and w64 a (constant w64 1)) (constant w64 0))
+                (seq (call trap (constant w64 1) a (constant w64 1)) (dispatch)))
+            (if (ne w64 (and w64 b (constant w64 1)) (constant w64 0))
+                (seq (call trap (constant w64 1) b (constant w64 1)) (dispatch)))
+            (push stack (add w64 a b))))
+
+;;; A tag test with three outcomes, as CAR.
+(rule first ()
+  :image ((opcode #x02))
+  :action (let ((object (pop stack)))
+            (if (eq w64 (and w64 object (constant w64 15)) (constant w64 3))
+                (seq (push stack (load w64 (sub w64 object (constant w64 3)))) (next))
+                (if (eq w64 object (add w64 (address nil-object) (constant w64 9)))
+                    (seq (push stack object) (next))
+                    (seq (call trap (constant w64 2) object (constant w64 1)) (dispatch))))))
+
+;;; Operands read with PEEK while allocating, then popped, as the double
+;;; arithmetic of the VLM.
+(rule boxed-sum ()
+  :image ((opcode #x03))
+  :action (seq (if (eq w64 (and w64 (peek stack 1) (constant w64 1)) (constant w64 1))
+                   (let ((x0 (pop stack)) (x1 (pop stack))) (call trap (constant w64 12) x1 (constant w64 1)) (dispatch)))
+               (let ((base (call allocate (constant w64 16)))
+                     (b (pop stack))
+                     (a (pop stack)))
+                 (store w64 base (constant w64 4294967407))
+                 (let ((r (add w64 (load w64 (sub w64 a (constant w64 1)))
+                               (load w64 (sub w64 b (constant w64 1))))))
+                   (store w64 (add w64 base (constant w64 8)) r)
+                   (push stack (add w64 base (constant w64 9)))))))
+
+;;; An operand of the instruction, shifts and a comparison into T or NIL.
+(rule scaled-less ((k index8))
+  :image ((opcode #x04) (k 8))
+  :action (let ((b (pop stack)) (a (pop stack)))
+            (if (lt-s w64 (shl w64 a k) (sar w64 b (constant w64 1)))
+                (push stack (constant w64 17))
+                (push stack (add w64 (address nil-object) (constant w64 9))))))
+
+;;; A call of a routine, a store into data, and two pushes.
+(rule note-and-split ()
+  :image ((opcode #x05))
+  :action (let ((x (pop stack)))
+            (store w64 (address counter) (call mix x (constant w64 5)))
+            (push stack (and w64 x (constant w64 255)))
+            (push stack (shr w64 x (constant w64 8)))))
+
+;;; A local set on one branch, narrow loads and stores, extensions.
+(rule narrow ()
+  :image ((opcode #x06))
+  :action (let ((p (pop stack)) (v (constant w64 0)))
+            (if (ne w64 p (constant w64 0))
+                (set v (sext w64 w8 (load w8 p))))
+            (store w16 p v)
+            (push stack (zext w64 w16 v))))
+
+;;; Not lowered: a jump, a loop, and the storage of the program counter.
+(rule branch ((k index8))
+  :image ((opcode #x07) (k 8))
+  :action (if (eq w64 (pop stack) (constant w64 0)) (jump k) (next)))
+
+(rule count-down ()
+  :image ((opcode #x08))
+  :action (let ((n (pop stack)))
+            (loop (if (eq w64 n (constant w64 0)) (exit))
+                  (set n (sub w64 n (constant w64 1))))
+            (push stack n)))
+
+(rule where ()
+  :image ((opcode #x09))
+  :action (push stack pc))
+
+(routine mix ((x w64) (y w64))
+  :action (return (xor w64 x y)))
+
+(routine allocate ((size w64))
+  :action (return size))
+
+(routine trap ((code w64) (object w64) (length w64))
+  :action (return code))
+
+(routine start ()
+  :action (dispatch))

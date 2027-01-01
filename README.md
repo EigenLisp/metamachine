@@ -54,6 +54,8 @@ From a description of the kind `:instruction-set`, it generates an encoder of na
                                         (eigl-metamachine:read-instruction-set #p"targets/x86-64.description"))
 ```
 
+`write-lowered-actions` writes the actions of a machine's instructions lowered into those machine operations, over virtual operands, so that the back end makes the native code of a primitive from the same definition as its bytecode. An action that the lowering does not admit is recorded with the reason.
+
 ## Tests
 
 ```lisp
