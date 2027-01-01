@@ -51,6 +51,9 @@
    #:machine-operations
    #:make-patterns
    #:write-native-selector
+   #:lower-action
+   #:lower-actions
+   #:write-lowered-actions
    #:generate-kernel
    #:kernel-linkage
    #:native-templates

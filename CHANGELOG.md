@@ -2,6 +2,20 @@
 
 The versions of the EigenLisp Metamachine. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), and the versions follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), by the rule of the [plan](https://github.com/EigenLisp/design-specification/blob/main/plan/02-decisions.md), decision 2.4, item 7: each merged pull request that changes the Metamachine gives it a new version. The versions up to 0.8.0 were assigned on 2026-12-29 by that rule, and may differ from those that `eigl-metamachine.asd` stated at the time.
 
+## [0.13.0] - 2027-01-01
+
+[#16](https://github.com/EigenLisp/metamachine/pull/16)
+
+### Added
+
+- The lowering of the actions of a machine into machine operations, for the native back end of EigenLisp Core (design-specification, native back end draft 0, section 3.2), in `src/actions.lisp`:
+  - `lower-action` lowers the action of an instruction into the machine operations of the selector over virtual operands. Its inputs are the slots of the stack it reads, by depth, and its outputs the values it pushes.
+  - `lower-actions` lowers every instruction of a machine, and `write-lowered-actions` writes the result for Core, in the reproducible syntax of the selector.
+  - A trap that ends a path, `(seq (call trap code object length) (dispatch))`, becomes a call of `native-trap`. It is admitted only after every operand is popped, and only in an instruction that pushes one value. The allocator becomes `:allocate`, another routine `:call`, and `(address name)` becomes `:address`.
+  - An action that uses a jump, a loop, or the storage of the machine other than through `pop` and `peek` is recorded as not lowered, with the reason.
+  - Of the 140 instructions of the VLM, 99 are lowered with virtual-lisp-machine 0.14.1.
+- The test machine `test/actions.description` and `test-lowered-actions`, which checks each lowered action against its action by evaluating both on random stacks and operands.
+
 ## [0.12.0] - 2027-01-01
 
 [#15](https://github.com/EigenLisp/metamachine/pull/15)
@@ -123,6 +137,7 @@ The versions of the EigenLisp Metamachine. The format follows [Keep a Changelog 
 
 - The Metamachine of the proof-of-concept pass: descriptions in the provisional notation, the expansion of affixes, an assembler and a disassembler, and a threaded interpreter kernel in x86-64 assembly, generated through the templates of the target.
 
+[0.13.0]: https://github.com/EigenLisp/metamachine/pull/16
 [0.12.0]: https://github.com/EigenLisp/metamachine/pull/15
 [0.11.0]: https://github.com/EigenLisp/metamachine/pull/14
 [0.10.0]: https://github.com/EigenLisp/metamachine/pull/13
