@@ -32,6 +32,10 @@
 
 (convention :storage-registers (rbx r12 r13 r14 r15))
 (convention :scratch (rsi rdi r8 r9 r10 r11))
+;;; The registers that the native back end of Core allocates, in the order of
+;;; the save records (design-specification, native back end draft 0, section
+;;; 4, item 2).
+(convention :allocatable (rsi rdi r8 r9 r10 r11 rbx r15))
 (convention :result rax)
 (convention :system-call-arguments (rdi rsi rdx r10 r8 r9))
 (convention :entry "_start")
@@ -73,6 +77,24 @@
 (template :drop-arguments :emit (("addq" ("$" (* 8 ?n)) "%rsp")))
 (template :save :emit (("pushq" ?value)))
 (template :restore :emit (("popq" ?value)))
+;;; The save records of native code (design-specification, native back end
+;;; draft 0, section 5, item 2). :SAVE-NATIVE, first in an entry that native
+;;; code calls, pushes a record on the host stack and makes it the head of the
+;;; chain whose head is the word at ?HEAD: from the lowest address, the previous
+;;; head, a copy of the return address, R14, then the registers of :ALLOCATABLE
+;;; in order. It changes no register but RCX, so that it precedes any use of
+;;; them. :RESTORE-NATIVE unlinks the record, pops it and restores the
+;;; registers, which the collector may have updated; it changes RCX and keeps
+;;; RAX, which may hold the entry's result.
+(template :save-native
+  :emit (("pushq" "%r15") ("pushq" "%rbx") ("pushq" "%r11") ("pushq" "%r10")
+         ("pushq" "%r9") ("pushq" "%r8") ("pushq" "%rdi") ("pushq" "%rsi")
+         ("pushq" "%r14") ("pushq" "72(%rsp)")
+         ("leaq" (?head "(%rip)") "%rcx") ("pushq" "(%rcx)") ("movq" "%rsp" "(%rcx)")))
+(template :restore-native
+  :emit (("leaq" (?head "(%rip)") "%rcx") ("popq" "(%rcx)") ("addq" "$8" "%rsp")
+         ("popq" "%r14") ("popq" "%rsi") ("popq" "%rdi") ("popq" "%r8") ("popq" "%r9")
+         ("popq" "%r10") ("popq" "%r11") ("popq" "%rbx") ("popq" "%r15")))
 (template :saved :emit (((* 8 ?n) "(%rsp)")))
 (template :system-call :emit (("syscall")))
 ;;; A system call whose number is in ?NUMBER and whose six arguments are the
